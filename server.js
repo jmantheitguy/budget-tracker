@@ -1,0 +1,292 @@
+import express from 'express';
+import ExcelJS from 'exceljs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { CARDS, CATEGORIES, LOCATIONS, DEFAULT_SETTINGS, category, computeTax } from './public/shared.js';
+import { mountAuth } from './auth.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = process.env.DATA_DIR || './data';
+const SETUP_CODE = process.env.SETUP_CODE;
+if (!SETUP_CODE || SETUP_CODE.length < 16) {
+  console.error('SETUP_CODE must be set to at least 16 characters');
+  process.exit(1);
+}
+// The app's public URL, such as https://money.up.railway.app. Passkeys are bound to its hostname.
+const ORIGIN = process.env.APP_ORIGIN?.replace(/\/$/, '');
+if (!ORIGIN) console.warn('APP_ORIGIN is not set; using each request\'s Host header (fine for local dev only)');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'money.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS purchases (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    item TEXT NOT NULL,
+    category TEXT NOT NULL,
+    card TEXT NOT NULL,
+    location TEXT NOT NULL,
+    price_cents INTEGER NOT NULL,
+    tax_cents INTEGER NOT NULL,
+    content INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS purchases_date ON purchases(date);
+  CREATE TABLE IF NOT EXISTS income (
+    id INTEGER PRIMARY KEY,
+    date TEXT NOT NULL,
+    source TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS income_date ON income(date);
+  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+`);
+
+const getSettings = () => {
+  const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
+  return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.json) : {}) };
+};
+
+const app = express();
+app.set('trust proxy', 1); // Railway's edge is the one proxy in front; don't trust client-supplied X-Forwarded-For beyond it
+app.use(express.json({ limit: '20kb' }));
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.set({
+    'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    ...(ORIGIN?.startsWith('https:') ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
+  });
+  next();
+});
+
+app.get('/healthz', (_req, res) => res.send('ok'));
+app.use('/vendor/simplewebauthn', express.static('node_modules/@simplewebauthn/browser/esm'));
+
+mountAuth(app, db, { setupCode: SETUP_CODE, origin: ORIGIN });
+
+// --- validation ---
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH = /^\d{4}-\d{2}$/;
+class Bad extends Error {}
+const text = (v, name) => {
+  const s = String(v ?? '').trim();
+  if (!s || s.length > 120) throw new Bad(`${name} is required`);
+  return s;
+};
+const cents = (v, name, { allowNegative = false } = {}) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || Math.abs(n) > 1e9 || (!allowNegative && n <= 0) || n === 0) throw new Bad(`${name} must be a non-zero amount`);
+  return n;
+};
+const date = (v) => {
+  if (!DATE.test(String(v))) throw new Bad('Date must be YYYY-MM-DD');
+  return v;
+};
+const oneOf = (v, list, name) => {
+  if (!list.includes(v)) throw new Bad(`Unknown ${name}`);
+  return v;
+};
+
+// --- data ---
+app.get('/api/settings', (_req, res) => res.json(getSettings()));
+
+app.put('/api/settings', (req, res) => {
+  const b = req.body || {};
+  const settings = {
+    monthlyBudgetCents: cents(b.monthlyBudgetCents, 'Monthly budget'),
+    taxRates: {
+      nyc: Math.min(25, Math.max(0, Number(b.taxRates?.nyc) || 0)),
+      tx: Math.min(25, Math.max(0, Number(b.taxRates?.tx) || 0)),
+    },
+    categoryLimitsCents: Object.fromEntries(
+      Object.entries(b.categoryLimitsCents || {})
+        .filter(([k, v]) => category(k) && Number.isInteger(v) && v > 0)
+    ),
+  };
+  db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(settings));
+  res.json(settings);
+});
+
+app.get('/api/month/:ym', (req, res) => {
+  const ym = req.params.ym;
+  if (!MONTH.test(ym)) throw new Bad('Month must be YYYY-MM');
+  res.json({
+    purchases: db.prepare("SELECT * FROM purchases WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
+    income: db.prepare("SELECT * FROM income WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
+  });
+});
+
+app.post('/api/purchases', (req, res) => {
+  const b = req.body || {};
+  const cat = oneOf(b.category, CATEGORIES.map((c) => c.id), 'category');
+  const location = oneOf(b.location, LOCATIONS.map((l) => l.id), 'tax location');
+  const priceCents = cents(b.priceCents, 'Price');
+  const { taxCents } = computeTax(priceCents, cat, location, getSettings().taxRates);
+  const row = db
+    .prepare(
+      `INSERT INTO purchases (date, item, category, card, location, price_cents, tax_cents, content)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+    )
+    .get(date(b.date), text(b.item, 'Item'), cat, oneOf(b.card, CARDS, 'card'), location, priceCents, taxCents, b.content ? 1 : 0);
+  res.status(201).json(row);
+});
+
+app.delete('/api/purchases/:id', (req, res) => {
+  db.prepare('DELETE FROM purchases WHERE id = ?').run(Number(req.params.id));
+  res.status(204).end();
+});
+
+app.post('/api/income', (req, res) => {
+  const b = req.body || {};
+  const row = db
+    .prepare('INSERT INTO income (date, source, amount_cents) VALUES (?, ?, ?) RETURNING *')
+    .get(date(b.date), text(b.source, 'Source'), cents(b.amountCents, 'Amount', { allowNegative: true }));
+  res.status(201).json(row);
+});
+
+app.delete('/api/income/:id', (req, res) => {
+  db.prepare('DELETE FROM income WHERE id = ?').run(Number(req.params.id));
+  res.status(204).end();
+});
+
+// --- year-end workbook for the CPA ---
+app.get('/api/export/:year.xlsx', async (req, res) => {
+  const year = req.params.year;
+  if (!/^\d{4}$/.test(year)) throw new Bad('Bad year');
+  const purchases = db.prepare("SELECT * FROM purchases WHERE substr(date, 1, 4) = ? ORDER BY date, id").all(year);
+  const income = db.prepare("SELECT * FROM income WHERE substr(date, 1, 4) = ? ORDER BY date, id").all(year);
+  const buf = await buildWorkbook(year, purchases, income);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="money-${year}.xlsx"`);
+  res.send(buf);
+});
+
+const MONEY_FMT = '"$"#,##0.00;[Red]-"$"#,##0.00';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+async function buildWorkbook(year, purchases, income) {
+  const wb = new ExcelJS.Workbook();
+  const d = (c) => c / 100;
+  const total = (p) => p.price_cents + p.tax_cents;
+  const style = (ws, moneyCols) => {
+    ws.getRow(1).font = { bold: true };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE4EC' } };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    for (const c of moneyCols) ws.getColumn(c).numFmt = MONEY_FMT;
+  };
+  const totalsRow = (ws, label, fromCol, toCol) => {
+    const last = ws.rowCount;
+    const row = ws.addRow([label]);
+    // Formulas carry cached results so previews that don't recalculate (iOS Quick Look) still show totals.
+    for (let c = fromCol; c <= toCol; c++) {
+      const col = ws.getColumn(c).letter;
+      let result = 0;
+      for (let r = 2; r <= last; r++) {
+        const v = ws.getRow(r).getCell(c).value;
+        result += typeof v === 'number' ? v : (v?.result ?? 0);
+      }
+      row.getCell(c).value = { formula: `SUM(${col}2:${col}${last})`, result: Math.round(result * 100) / 100 };
+    }
+    row.font = { bold: true };
+  };
+
+  // Summary by month
+  const sum = wb.addWorksheet(`Summary ${year}`);
+  sum.columns = [
+    { header: 'Month', width: 10 },
+    { header: 'Income', width: 14 },
+    { header: 'Personal expenses', width: 18 },
+    { header: 'Content expenses', width: 18 },
+    { header: 'Total spent', width: 14 },
+    { header: 'Sales tax paid', width: 15 },
+    { header: 'Leftover', width: 14 },
+  ];
+  MONTHS.forEach((m, i) => {
+    const ym = `${year}-${String(i + 1).padStart(2, '0')}`;
+    const ps = purchases.filter((p) => p.date.startsWith(ym));
+    const inc = income.filter((x) => x.date.startsWith(ym)).reduce((a, x) => a + x.amount_cents, 0);
+    const personal = ps.filter((p) => !p.content).reduce((a, p) => a + total(p), 0);
+    const content = ps.filter((p) => p.content).reduce((a, p) => a + total(p), 0);
+    const r = sum.rowCount + 1;
+    sum.addRow([
+      m,
+      d(inc),
+      d(personal),
+      d(content),
+      { formula: `C${r}+D${r}`, result: d(personal + content) },
+      d(ps.reduce((a, p) => a + p.tax_cents, 0)),
+      { formula: `B${r}-E${r}`, result: d(inc - personal - content) },
+    ]);
+  });
+  totalsRow(sum, 'Total', 2, 7);
+  style(sum, [2, 3, 4, 5, 6, 7]);
+
+  // Category x month
+  const cat = wb.addWorksheet('By category');
+  cat.columns = [{ header: 'Category', width: 22 }, { header: 'Type', width: 10 }, ...MONTHS.map((m) => ({ header: m, width: 11 })), { header: 'Year', width: 13 }];
+  for (const c of CATEGORIES) {
+    const ps = purchases.filter((p) => p.category === c.id);
+    if (!ps.length) continue;
+    const r = cat.rowCount + 1;
+    cat.addRow([
+      c.id,
+      c.content ? 'Content' : 'Personal',
+      ...MONTHS.map((_, i) => d(ps.filter((p) => p.date.slice(5, 7) === String(i + 1).padStart(2, '0')).reduce((a, p) => a + total(p), 0))),
+      { formula: `SUM(C${r}:N${r})`, result: d(ps.reduce((a, p) => a + total(p), 0)) },
+    ]);
+  }
+  totalsRow(cat, 'Total', 3, 15);
+  style(cat, Array.from({ length: 13 }, (_, i) => i + 3));
+
+  const purchaseSheet = (name, rows) => {
+    const ws = wb.addWorksheet(name);
+    ws.columns = [
+      { header: 'Date', width: 12 },
+      { header: 'Item', width: 30 },
+      { header: 'Category', width: 20 },
+      { header: 'Type', width: 10 },
+      { header: 'Card', width: 10 },
+      { header: 'Tax location', width: 12 },
+      { header: 'Price', width: 12 },
+      { header: 'Sales tax', width: 11 },
+      { header: 'Total', width: 12 },
+    ];
+    for (const p of rows) {
+      ws.addRow([p.date, p.item, p.category, p.content ? 'Content' : 'Personal', p.card, LOCATIONS.find((l) => l.id === p.location)?.label ?? p.location, d(p.price_cents), d(p.tax_cents), d(total(p))]);
+    }
+    totalsRow(ws, 'Total', 7, 9);
+    style(ws, [7, 8, 9]);
+  };
+  purchaseSheet('Content expenses', purchases.filter((p) => p.content));
+  purchaseSheet('All purchases', purchases);
+
+  const inc = wb.addWorksheet('Income');
+  inc.columns = [{ header: 'Date', width: 12 }, { header: 'Source', width: 30 }, { header: 'Amount', width: 14 }];
+  for (const x of income) inc.addRow([x.date, x.source, d(x.amount_cents)]);
+  totalsRow(inc, 'Total', 3, 3);
+  style(inc, [3]);
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+app.use(
+  express.static('public', {
+    setHeaders: (res, file) => {
+      if (/sw\.js$|index\.html$|\.webmanifest$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
+    },
+  })
+);
+
+app.use((err, _req, res, _next) => {
+  if (err instanceof Bad) return res.status(400).json({ error: err.message });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong' });
+});
+
+app.listen(PORT, () => console.log(`monthly-money listening on :${PORT}`));

@@ -1,0 +1,18 @@
+{
+  "name": "monthly-money",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "SETUP_CODE=dev-setup-code-123456 node --watch server.js"
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "^14.0.0",
+    "@simplewebauthn/server": "^14.1.0",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0"
+  }
+}
