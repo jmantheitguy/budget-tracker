@@ -48,12 +48,18 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS income_date ON income(date);
   CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+  -- The monthly budget from each month on, so past months keep the budget they had. '0000-00' holds the budget before any change.
+  CREATE TABLE IF NOT EXISTS budget_history (month TEXT PRIMARY KEY, budget_cents INTEGER NOT NULL);
 `);
 
 const getSettings = () => {
   const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
   return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.json) : {}) };
 };
+
+const budgetFor = (ym) =>
+  db.prepare('SELECT budget_cents FROM budget_history WHERE month <= ? ORDER BY month DESC LIMIT 1').get(ym)?.budget_cents ??
+  getSettings().monthlyBudgetCents;
 
 const app = express();
 app.set('trust proxy', 1); // Railway's edge is the one proxy in front; don't trust client-supplied X-Forwarded-For beyond it
@@ -112,6 +118,15 @@ app.put('/api/settings', (req, res) => {
         .filter(([k, v]) => category(k) && Number.isInteger(v) && v > 0)
     ),
   };
+  // The client sends its own month, since the server runs on UTC and she doesn't.
+  const fromMonth = MONTH.test(String(b.month)) ? b.month : new Date().toISOString().slice(0, 7);
+  const before = getSettings().monthlyBudgetCents;
+  if (before !== settings.monthlyBudgetCents) {
+    db.prepare("INSERT OR IGNORE INTO budget_history (month, budget_cents) VALUES ('0000-00', ?)").run(before);
+    db.prepare('INSERT INTO budget_history (month, budget_cents) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET budget_cents = excluded.budget_cents').run(
+      fromMonth, settings.monthlyBudgetCents
+    );
+  }
   db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(settings));
   res.json(settings);
 });
@@ -122,7 +137,26 @@ app.get('/api/month/:ym', (req, res) => {
   res.json({
     purchases: db.prepare("SELECT * FROM purchases WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
     income: db.prepare("SELECT * FROM income WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
+    budgetCents: budgetFor(ym),
   });
+});
+
+// Totals for the 12 months ending at :ym, newest first.
+app.get('/api/history/:ym', (req, res) => {
+  const ym = req.params.ym;
+  if (!MONTH.test(ym)) throw new Bad('Month must be YYYY-MM');
+  const months = Array.from({ length: 12 }, (_, i) => {
+    const d = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1 - i, 1));
+    return d.toISOString().slice(0, 7);
+  });
+  const spent = db.prepare('SELECT COALESCE(SUM(price_cents + tax_cents), 0) AS total, COUNT(*) AS n FROM purchases WHERE substr(date, 1, 7) = ?');
+  const income = db.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM income WHERE substr(date, 1, 7) = ?');
+  res.json(
+    months.map((m) => {
+      const s = spent.get(m);
+      return { month: m, spentCents: s.total, purchases: s.n, incomeCents: income.get(m).total, budgetCents: budgetFor(m) };
+    })
+  );
 });
 
 app.post('/api/purchases', (req, res) => {

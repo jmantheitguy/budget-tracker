@@ -41,6 +41,7 @@ function toast(msg) {
 }
 
 async function api(path, { method = 'GET', body, headers = {} } = {}) {
+  if (method !== 'GET') state.history = null; // any change can move the monthly totals
   const res = await fetch('/api' + path, {
     method,
     headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
@@ -65,7 +66,7 @@ async function loadMonth(ym) {
 function summary(ym) {
   const { purchases = [], income = [] } = state.months[ym] || {};
   const spent = sum(purchases.map(total));
-  const budget = state.settings.monthlyBudgetCents;
+  const budget = state.months[ym]?.budgetCents ?? state.settings.monthlyBudgetCents;
   const isCurrent = ym === thisMonth();
   const daysLeft = isCurrent ? daysInMonth(ym) - new Date().getDate() + 1 : 0;
   const byCat = {};
@@ -263,6 +264,41 @@ function renderVerdict(form, p) {
   buy.hidden = false;
 }
 
+// Whole dollars keep the history rows on one line; the month view has the exact amounts.
+const dollars = (c) => '$' + Math.round(c / 100).toLocaleString('en-US');
+
+// The last 12 months at a glance; tapping one opens it.
+function historyCard(viewing) {
+  if (!state.history) {
+    state.history = 'loading';
+    api('/history/' + thisMonth()).then((h) => {
+      state.history = h;
+      if (state.tab === 'month') render();
+    }, (e) => {
+      state.history = null;
+      toast(e.message);
+    });
+  }
+  if (!Array.isArray(state.history)) return '<section class="card"><h2>history</h2><p class="hint">loading…</p></section>';
+  const first = state.history.findLastIndex((m) => m.purchases || m.incomeCents);
+  const months = first < 0 ? state.history.slice(0, 1) : state.history.slice(0, first + 1);
+  return `
+    <section class="card">
+      <h2>history <small>(last ${months.length} month${months.length === 1 ? '' : 's'})</small></h2>
+      <ul class="history">${months.map((m) => {
+        const left = m.budgetCents - m.spentCents;
+        const pct = m.budgetCents > 0 ? Math.min(100, (m.spentCents / m.budgetCents) * 100) : 100;
+        const name = new Date(+m.month.slice(0, 4), +m.month.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).toLowerCase();
+        return `
+        <li><button class="hrow ${m.month === viewing ? 'on' : ''}" data-goto-month="${m.month}">
+          <span class="hname">${esc(name)}</span>
+          <span class="hmid"><span class="hamts">${dollars(m.spentCents)} <small>of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
+          <span class="hleft ${left < 0 ? 'neg' : 'pos'}">${dollars(Math.abs(left))}<small>${left < 0 ? 'over' : 'under'}</small></span>
+        </button></li>`;
+      }).join('')}</ul>
+    </section>`;
+}
+
 function renderMonth() {
   const ym = state.viewMonth;
   const data = state.months[ym];
@@ -288,6 +324,7 @@ function renderMonth() {
       <p class="cheer">${s.leftover >= 0 ? 'yay ur in the green ✿' : 'oops overspent this month, its ok tho ♡'}</p>
       <p class="sub">budget ${money(s.budget)} · ${s.left >= 0 ? `${money(s.left)} under` : `${money(-s.left)} over`} · personal ${money(s.spent - s.content)} · content ${money(s.content)}</p>
     </section>
+    ${historyCard(ym)}
     <section class="card">
       <h2>by category</h2>
       ${cats.length ? `<ul class="bars">${cats.map((c) => {
@@ -478,6 +515,10 @@ app.addEventListener('click', async (e) => {
   } else if (t.dataset.signOutOthers !== undefined) {
     await api('/auth/revoke-other-sessions', { method: 'POST', body: {} });
     toast('other devices signed out ✿');
+  } else if (t.dataset.gotoMonth) {
+    state.viewMonth = t.dataset.gotoMonth;
+    render();
+    scrollTo(0, 0);
   } else if (t.dataset.month) {
     state.viewMonth = addMonths(state.viewMonth, +t.dataset.month);
     render();
@@ -568,8 +609,9 @@ app.addEventListener('submit', async (e) => {
       }
       state.settings = await api('/settings', {
         method: 'PUT',
-        body: { monthlyBudgetCents: toCents(form.budget.value), taxRates: { nyc: +form.nyc.value, tx: +form.tx.value }, categoryLimitsCents },
+        body: { month: thisMonth(), monthlyBudgetCents: toCents(form.budget.value), taxRates: { nyc: +form.nyc.value, tx: +form.tx.value }, categoryLimitsCents },
       });
+      if (state.months[thisMonth()]) state.months[thisMonth()].budgetCents = state.settings.monthlyBudgetCents;
       toast('saved ✿');
       render();
     }
