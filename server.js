@@ -48,18 +48,28 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS income_date ON income(date);
   CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
-  -- The monthly budget from each month on, so past months keep the budget they had. '0000-00' holds the budget before any change.
+  -- The budget and category limits from each month on, so past months keep the ones they had.
+  -- '0000-00' holds what applied before any change.
   CREATE TABLE IF NOT EXISTS budget_history (month TEXT PRIMARY KEY, budget_cents INTEGER NOT NULL);
 `);
+if (!db.prepare('PRAGMA table_info(budget_history)').all().some((c) => c.name === 'limits_json')) {
+  db.exec('ALTER TABLE budget_history ADD COLUMN limits_json TEXT');
+}
 
 const getSettings = () => {
   const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
   return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.json) : {}) };
 };
 
-const budgetFor = (ym) =>
-  db.prepare('SELECT budget_cents FROM budget_history WHERE month <= ? ORDER BY month DESC LIMIT 1').get(ym)?.budget_cents ??
-  getSettings().monthlyBudgetCents;
+// The budget and limits that applied in a month. Rows saved before limits were tracked fall back to today's limits.
+const settingsFor = (ym) => {
+  const row = db.prepare('SELECT budget_cents, limits_json FROM budget_history WHERE month <= ? ORDER BY month DESC LIMIT 1').get(ym);
+  const now = getSettings();
+  return {
+    budgetCents: row?.budget_cents ?? now.monthlyBudgetCents,
+    limitsCents: row?.limits_json ? JSON.parse(row.limits_json) : now.categoryLimitsCents,
+  };
+};
 
 const app = express();
 app.set('trust proxy', 1); // Railway's edge is the one proxy in front; don't trust client-supplied X-Forwarded-For beyond it
@@ -120,12 +130,15 @@ app.put('/api/settings', (req, res) => {
   };
   // The client sends its own month, since the server runs on UTC and she doesn't.
   const fromMonth = MONTH.test(String(b.month)) ? b.month : new Date().toISOString().slice(0, 7);
-  const before = getSettings().monthlyBudgetCents;
-  if (before !== settings.monthlyBudgetCents) {
-    db.prepare("INSERT OR IGNORE INTO budget_history (month, budget_cents) VALUES ('0000-00', ?)").run(before);
-    db.prepare('INSERT INTO budget_history (month, budget_cents) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET budget_cents = excluded.budget_cents').run(
-      fromMonth, settings.monthlyBudgetCents
-    );
+  const before = getSettings();
+  const beforeLimits = JSON.stringify(before.categoryLimitsCents);
+  const limits = JSON.stringify(settings.categoryLimitsCents);
+  if (before.monthlyBudgetCents !== settings.monthlyBudgetCents || beforeLimits !== limits) {
+    db.prepare("INSERT OR IGNORE INTO budget_history (month, budget_cents) VALUES ('0000-00', ?)").run(before.monthlyBudgetCents);
+    db.prepare('UPDATE budget_history SET limits_json = ? WHERE limits_json IS NULL').run(beforeLimits);
+    db.prepare(
+      'INSERT INTO budget_history (month, budget_cents, limits_json) VALUES (?, ?, ?) ON CONFLICT(month) DO UPDATE SET budget_cents = excluded.budget_cents, limits_json = excluded.limits_json'
+    ).run(fromMonth, settings.monthlyBudgetCents, limits);
   }
   db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(settings));
   res.json(settings);
@@ -137,7 +150,7 @@ app.get('/api/month/:ym', (req, res) => {
   res.json({
     purchases: db.prepare("SELECT * FROM purchases WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
     income: db.prepare("SELECT * FROM income WHERE substr(date, 1, 7) = ? ORDER BY date DESC, id DESC").all(ym),
-    budgetCents: budgetFor(ym),
+    ...settingsFor(ym),
   });
 });
 
@@ -151,10 +164,27 @@ app.get('/api/history/:ym', (req, res) => {
   });
   const spent = db.prepare('SELECT COALESCE(SUM(price_cents + tax_cents), 0) AS total, COUNT(*) AS n FROM purchases WHERE substr(date, 1, 7) = ?');
   const income = db.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM income WHERE substr(date, 1, 7) = ?');
+  const byCategory = db.prepare(
+    'SELECT category, SUM(price_cents + tax_cents) AS total FROM purchases WHERE substr(date, 1, 7) = ? GROUP BY category ORDER BY total DESC'
+  );
   res.json(
     months.map((m) => {
       const s = spent.get(m);
-      return { month: m, spentCents: s.total, purchases: s.n, incomeCents: income.get(m).total, budgetCents: budgetFor(m) };
+      const { budgetCents, limitsCents } = settingsFor(m);
+      return {
+        month: m,
+        spentCents: s.total,
+        purchases: s.n,
+        incomeCents: income.get(m).total,
+        budgetCents,
+        // Biggest first; overCents is how far past its limit that month, or 0.
+        categories: byCategory.all(m).map((c) => ({
+          category: c.category,
+          spentCents: c.total,
+          limitCents: limitsCents[c.category] ?? null,
+          overCents: limitsCents[c.category] ? Math.max(0, c.total - limitsCents[c.category]) : 0,
+        })),
+      };
     })
   );
 });

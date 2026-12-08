@@ -267,6 +267,35 @@ function renderVerdict(form, p) {
 // Whole dollars keep the history rows on one line; the month view has the exact amounts.
 const dollars = (c) => '$' + Math.round(c / 100).toLocaleString('en-US');
 
+const catLabel = (id) => `${category(id)?.emoji ?? '✨'} ${esc(id.toLowerCase())}`;
+
+// The month's three biggest categories, plus any other one that went past its limit.
+function topCategories(m) {
+  const shown = m.categories.filter((c, i) => i < 3 || c.overCents > 0);
+  if (!shown.length) return '';
+  return `<span class="hcats">${shown.map((c) => `
+    <span class="hcat ${c.overCents ? 'over' : ''}">${catLabel(c.category)} ${dollars(c.spentCents)}${c.overCents ? ` <b>${dollars(c.overCents)} over</b>` : ''}</span>`).join('')}</span>`;
+}
+
+// One line on where the money goes: the category most often over its limit, else the biggest one overall.
+function historyTakeaway(months) {
+  const over = {};
+  const totals = {};
+  for (const m of months) {
+    for (const c of m.categories) {
+      totals[c.category] = (totals[c.category] || 0) + c.spentCents;
+      if (c.overCents) over[c.category] = (over[c.category] || 0) + 1;
+    }
+  }
+  const [worst, count] = Object.entries(over).sort((a, b) => b[1] - a[1] || totals[b[0]] - totals[a[0]])[0] ?? [];
+  if (worst) {
+    return `<p class="takeaway over">most often over its limit: <b>${catLabel(worst)}</b>, ${count} of ${months.length} month${months.length === 1 ? '' : 's'}</p>`;
+  }
+  const [biggest, total] = Object.entries(totals).sort((a, b) => b[1] - a[1])[0] ?? [];
+  if (!biggest) return '';
+  return `<p class="takeaway">biggest spending: <b>${catLabel(biggest)}</b>, ${dollars(total)} in these months${Object.keys(state.settings.categoryLimitsCents).length ? '' : '. set category limits to see what goes over'}</p>`;
+}
+
 // The last 12 months at a glance; tapping one opens it.
 function historyCard(viewing) {
   if (!state.history) {
@@ -285,6 +314,7 @@ function historyCard(viewing) {
   return `
     <section class="card">
       <h2>history <small>(last ${months.length} month${months.length === 1 ? '' : 's'})</small></h2>
+      ${historyTakeaway(months)}
       <ul class="history">${months.map((m) => {
         const left = m.budgetCents - m.spentCents;
         const pct = m.budgetCents > 0 ? Math.min(100, (m.spentCents / m.budgetCents) * 100) : 100;
@@ -294,6 +324,7 @@ function historyCard(viewing) {
           <span class="hname">${esc(name)}</span>
           <span class="hmid"><span class="hamts">${dollars(m.spentCents)} <small>of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
           <span class="hleft ${left < 0 ? 'neg' : 'pos'}">${dollars(Math.abs(left))}<small>${left < 0 ? 'over' : 'under'}</small></span>
+          ${topCategories(m)}
         </button></li>`;
       }).join('')}</ul>
     </section>`;
@@ -307,7 +338,7 @@ function renderMonth() {
     return `<header class="top"><h1>${esc(monthLabel(ym).toLowerCase())}</h1></header><p class="loading">✿</p>`;
   }
   const s = summary(ym);
-  const limits = state.settings.categoryLimitsCents;
+  const limits = data.limitsCents ?? state.settings.categoryLimitsCents;
   const cats = CATEGORIES.filter((c) => s.byCat[c.id] || limits[c.id]);
   const byDay = {};
   for (const p of s.purchases) (byDay[p.date] ||= []).push(p);
@@ -611,7 +642,10 @@ app.addEventListener('submit', async (e) => {
         method: 'PUT',
         body: { month: thisMonth(), monthlyBudgetCents: toCents(form.budget.value), taxRates: { nyc: +form.nyc.value, tx: +form.tx.value }, categoryLimitsCents },
       });
-      if (state.months[thisMonth()]) state.months[thisMonth()].budgetCents = state.settings.monthlyBudgetCents;
+      if (state.months[thisMonth()]) {
+        state.months[thisMonth()].budgetCents = state.settings.monthlyBudgetCents;
+        state.months[thisMonth()].limitsCents = state.settings.categoryLimitsCents;
+      }
       toast('saved ✿');
       render();
     }
