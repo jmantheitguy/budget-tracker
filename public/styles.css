@@ -194,3 +194,15 @@ button, .button {
 .login form .hint { margin-bottom: 14px; }
 .error { color: var(--red); font-size: 14px; margin: 12px 0 0; }
 .signed-in { margin-bottom: 14px !important; }
+[hidden] { display: none !important; }
+.banner { background: var(--lilac); color: var(--ink); border-radius: 16px; padding: 12px 14px; margin: 0 0 14px; font-size: 14px; text-align: center; }
+.readonly { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0; font-size: 14px; }
+.readonly dt { color: var(--muted); }
+.readonly dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pill, .grow small.pill { display: inline; background: var(--pink-soft); color: var(--pink); border-radius: 99px; padding: 1px 8px; font-size: 11px; }
+.person { flex-wrap: wrap; }
+.person-actions { display: flex; gap: 6px; width: 100%; }
+.ghost.small { width: auto; flex: 1; padding: 8px 6px; font-size: 13px; border-radius: 12px; }
+.ghost.danger { color: var(--red); background: var(--red-soft); }
+.people-form { margin-top: 16px; }
+.people-form h3 { margin-top: 0; }

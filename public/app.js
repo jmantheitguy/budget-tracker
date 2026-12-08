@@ -10,6 +10,8 @@ const state = {
   months: {}, // 'YYYY-MM' -> { purchases, income }
   prefs: JSON.parse(localStorage.getItem('prefs') || '{"card":"Chase","location":"tx"}'),
 };
+// The admin account sees everything but can't change the budget; the server enforces this too.
+const viewOnly = () => state.user?.role === 'admin';
 const savePrefs = () => localStorage.setItem('prefs', JSON.stringify(state.prefs));
 
 // ---------- helpers ----------
@@ -185,7 +187,7 @@ const purchaseRow = (p) => `
     <span class="emoji">${category(p.category)?.emoji ?? '✨'}</span>
     <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category.toLowerCase())} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · 🎬' : ''}</small></span>
     <span class="amt">${money(total(p))}</span>
-    <button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>
+    ${viewOnly() ? '' : `<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
   </li>`;
 
 function hero(s) {
@@ -206,12 +208,13 @@ function renderHome() {
   return `
     <header class="top"><h1>✿ my money ✿</h1></header>
     ${hero(s)}
+    ${viewOnly() ? '<p class="banner">👀 view only: you can see her budget but not change it</p>' : `
     <form class="card" data-form="add">
       <h2>add a purchase</h2>
       ${purchaseFields('add')}
       ${cardAndContent('add')}
       <button type="submit" class="primary">add it ✿</button>
-    </form>
+    </form>`}
     <section class="card">
       <h2>recent</h2>
       ${s.purchases.length ? `<ul class="list">${s.purchases.slice(0, 8).map(purchaseRow).join('')}</ul>` : '<p class="empty">nothing yet this month ♡</p>'}
@@ -298,13 +301,14 @@ function renderMonth() {
     <section class="card">
       <h2>income 💖</h2>
       ${s.income.length ? `<ul class="list">${s.income.map((x) => `
-        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span><button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button></li>`).join('')}</ul>` : ''}
+        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : ''}
+      ${viewOnly() ? '' : `
       <form data-form="income" class="income-form">
         <input name="source" placeholder="twitch, patreon, kofi…" maxlength="120" autocomplete="off" />
         <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" /></div>
         <button type="submit" class="primary small">add</button>
       </form>
-      <p class="hint">savings like a roth contribution can go in as a negative amount</p>
+      <p class="hint">savings like a roth contribution can go in as a negative amount</p>`}
     </section>
     <section class="card">
       <h2>purchases</h2>
@@ -317,6 +321,26 @@ function renderSettings() {
   const year = new Date().getFullYear();
   return `
     <header class="top"><h1>settings</h1></header>
+${viewOnly() ? `
+    <section class="card">
+      <h2>her budget <small>(view only)</small></h2>
+      <dl class="readonly">
+        <dt>monthly budget</dt><dd>${money(st.monthlyBudgetCents)}</dd>
+        <dt>NYC tax</dt><dd>${st.taxRates.nyc}%</dd>
+        <dt>Texas tax</dt><dd>${st.taxRates.tx}%</dd>
+        ${CATEGORIES.filter((c) => st.categoryLimitsCents[c.id]).map((c) => `<dt>${c.emoji} ${esc(c.id.toLowerCase())} limit</dt><dd>${money(st.categoryLimitsCents[c.id])}</dd>`).join('')}
+      </dl>
+    </section>
+    <section class="card">
+      <h2>people 👥</h2>
+      <ul class="list" data-people><li class="hint">loading…</li></ul>
+      <form data-form="create-user" class="people-form">
+        <h3>add an account</h3>
+        <label class="field"><span>username</span><input name="newUsername" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
+        <label class="field"><span>temporary password <small>(10+ characters, she can change it)</small></span><input name="tempPassword" type="text" autocomplete="off" minlength="10" required /></label>
+        <button type="submit" class="primary">add account</button>
+      </form>
+    </section>` : `
     <form class="card" data-form="settings">
       <label class="field"><span>monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
       <div class="two">
@@ -328,7 +352,7 @@ function renderSettings() {
         <label><span>${c.emoji} ${esc(c.id.toLowerCase())}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
       </div>
       <button type="submit" class="primary">save settings</button>
-    </form>
+    </form>`}
     <section class="card">
       <h2>for the CPA 🧾</h2>
       <p class="hint">an excel file with a monthly summary, spending by category, content (business) expenses, every purchase, and income.</p>
@@ -357,22 +381,45 @@ function renderLogin(error = '') {
     <section class="card login">
       <h1>✿ my money ✿</h1>
       <form data-form="${signup ? 'signup' : 'signin'}">
-        ${signup ? '<p class="hint">make your account. you only need the setup code once.</p>' : ''}
+        ${signup ? '<p class="hint">this first account is the admin: it can add people and view the budget, but not edit it.</p>' : ''}
         <label class="field"><span>username</span><input name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
         <label class="field"><span>password${signup ? ' <small>(10+ characters)</small>' : ''}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
         ${signup ? '<label class="field"><span>setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>' : ''}
         <button type="submit" class="primary">${signup ? 'create account ✿' : 'sign in ♡'}</button>
       </form>
-      <button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'back to sign in' : 'first time? make an account'}</button>
+      ${state.signupOpen ? `<button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'back to sign in' : 'first time? make the admin account'}</button>` : ''}
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
     </section>`;
 }
 
 function render() {
   tabs.hidden = false;
+  tabs.querySelector('[data-tab=check]').hidden = viewOnly();
+  tabs.style.gridTemplateColumns = `repeat(${viewOnly() ? 3 : 4}, 1fr)`;
   for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === state.tab);
   app.innerHTML = { home: renderHome, check: renderCheck, month: renderMonth, settings: renderSettings }[state.tab]();
   for (const f of app.querySelectorAll('[data-form=add],[data-form=check]')) updateTaxLine(f);
+  if (state.tab === 'settings' && viewOnly()) loadPeople();
+}
+
+async function loadPeople() {
+  const list = app.querySelector('[data-people]');
+  try {
+    const { users } = await api('/auth/admin/list-users?limit=50&sortBy=createdAt');
+    list.innerHTML = users.map((u) => `
+      <li class="row person">
+        <span class="grow"><b>${esc(u.username ?? u.name)}${u.role === 'admin' ? ' <small class="pill">admin</small>' : ''}</b>
+          <small>joined ${dayLabel(u.createdAt.slice(0, 10))}</small></span>
+        ${u.role === 'admin' ? '' : `
+        <span class="person-actions">
+          <button class="ghost small" data-reset-user="${esc(u.id)}" data-name="${esc(u.username)}">reset password</button>
+          <button class="ghost small" data-signout-user="${esc(u.id)}" data-name="${esc(u.username)}">sign out</button>
+          <button class="ghost small danger" data-remove-user="${esc(u.id)}" data-name="${esc(u.username)}">remove</button>
+        </span>`}
+      </li>`).join('');
+  } catch (e) {
+    list.innerHTML = `<li class="hint">${esc(e.message)}</li>`;
+  }
 }
 
 // ---------- events ----------
@@ -403,6 +450,31 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.showSignup) {
     state.showSignup = t.dataset.showSignup === '1';
     renderLogin();
+  } else if (t.dataset.resetUser) {
+    const pw = prompt(`new password for ${t.dataset.name} (10+ characters). this also signs them out everywhere.`);
+    if (!pw) return;
+    try {
+      await api('/auth/admin/set-user-password', { method: 'POST', body: { userId: t.dataset.resetUser, newPassword: pw } });
+      await api('/auth/admin/revoke-user-sessions', { method: 'POST', body: { userId: t.dataset.resetUser } });
+      toast(`password reset for ${t.dataset.name} ✿`);
+    } catch (err) {
+      toast(err.message);
+    }
+  } else if (t.dataset.signoutUser) {
+    try {
+      await api('/auth/admin/revoke-user-sessions', { method: 'POST', body: { userId: t.dataset.signoutUser } });
+      toast(`${t.dataset.name} signed out everywhere`);
+    } catch (err) {
+      toast(err.message);
+    }
+  } else if (t.dataset.removeUser) {
+    if (!confirm(`remove ${t.dataset.name}'s account? her budget data stays.`)) return;
+    try {
+      await api('/auth/admin/remove-user', { method: 'POST', body: { userId: t.dataset.removeUser } });
+      loadPeople();
+    } catch (err) {
+      toast(err.message);
+    }
   } else if (t.dataset.signOutOthers !== undefined) {
     await api('/auth/revoke-other-sessions', { method: 'POST', body: {} });
     toast('other devices signed out ✿');
@@ -428,6 +500,7 @@ app.addEventListener('click', async (e) => {
     render();
   } else if (t.dataset.logout !== undefined) {
     await api('/auth/sign-out', { method: 'POST', body: {} });
+    state.signupOpen = false;
     renderLogin();
   }
 });
@@ -460,7 +533,18 @@ app.addEventListener('submit', async (e) => {
         return renderLogin(err.message);
       }
       state.showSignup = false;
+      state.tab = 'home';
+      state.months = {};
       await start();
+    } else if (kind === 'create-user') {
+      const name = form.newUsername.value.trim().toLowerCase();
+      await api('/auth/admin/create-user', {
+        method: 'POST',
+        body: { name, email: `${name}@users.my-money.invalid`, password: form.tempPassword.value, data: { username: name, displayUsername: name } },
+      });
+      form.reset();
+      toast(`added ${name} ✿`);
+      loadPeople();
     } else if (kind === 'password') {
       await api('/auth/change-password', {
         method: 'POST',
@@ -496,7 +580,10 @@ app.addEventListener('submit', async (e) => {
 
 async function start() {
   const session = await api('/auth/get-session');
-  if (!session) return renderLogin();
+  if (!session) {
+    state.signupOpen = (await api('/signup-open')).open;
+    return renderLogin();
+  }
   state.user = session.user;
   [state.settings] = await Promise.all([api('/settings'), loadMonth(thisMonth())]);
   render();
