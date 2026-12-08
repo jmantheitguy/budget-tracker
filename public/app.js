@@ -1,4 +1,3 @@
-import { startAuthentication, startRegistration, browserSupportsWebAuthn } from '/vendor/simplewebauthn/index.js';
 import { CARDS, CATEGORIES, LOCATIONS, category, computeTax, money, toCents } from './shared.js';
 
 const app = document.getElementById('app');
@@ -39,17 +38,20 @@ function toast(msg) {
   toast.timer = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, headers = {} } = {}) {
   const res = await fetch('/api' + path, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && !path.startsWith('/passkey/')) {
-    renderLogin(true);
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    renderLogin();
     throw new Error('Signed out');
   }
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Something went wrong');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(res.status === 429 ? 'too many tries, wait a bit ♡' : err.error || err.message || 'Something went wrong');
+  }
   return res.status === 204 ? null : res.json();
 }
 
@@ -335,72 +337,42 @@ function renderSettings() {
         <a class="button primary" href="/api/export/${year}.xlsx" download>${year} excel</a>
       </div>
     </section>
-    <section class="card">
-      <h2>face id / passkeys 🔐</h2>
-      <ul class="list" data-passkeys><li class="hint">loading…</li></ul>
-      <div class="two">
-        <button class="ghost" data-add-passkey>add this device</button>
-        <button class="ghost" data-sign-out-others>sign out other devices</button>
-      </div>
-    </section>
+    <form class="card" data-form="password">
+      <h2>account 🔐</h2>
+      <p class="hint signed-in">signed in as <b>${esc(state.user?.username ?? '')}</b></p>
+      <input type="text" name="username" autocomplete="username" value="${esc(state.user?.username ?? '')}" hidden />
+      <label class="field"><span>current password</span><input name="currentPassword" type="password" autocomplete="current-password" required /></label>
+      <label class="field"><span>new password <small>(10+ characters)</small></span><input name="newPassword" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <button type="submit" class="primary">change password</button>
+      <p class="hint">changing it signs out every other device</p>
+    </form>
+    <section class="card"><button class="ghost" data-sign-out-others>sign out other devices</button></section>
     <section class="card"><button class="ghost" data-logout>sign out</button></section>`;
 }
 
-function renderLogin(hasPasskeys = true, error = '') {
+function renderLogin(error = '') {
   tabs.hidden = true;
-  const setup = !hasPasskeys || state.showSetup;
+  const signup = state.showSignup;
   app.innerHTML = `
     <section class="card login">
       <h1>✿ my money ✿</h1>
-      ${!browserSupportsWebAuthn() ? '<p class="hint">this browser can\'t use passkeys — open it in Safari ♡</p>' : setup ? `
-        <form data-form="setup">
-          <p class="hint">set up face id for this phone. you only need the setup code once.</p>
-          <label class="field"><span>setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>
-          <button type="submit" class="primary">set up face id ✿</button>
-        </form>
-        ${hasPasskeys ? '<button class="ghost link" data-show-setup="0">back to sign in</button>' : ''}` : `
-        <button class="primary" data-passkey-login>sign in with face id ♡</button>
-        <button class="ghost link" data-show-setup="1">new phone? set it up</button>`}
+      <form data-form="${signup ? 'signup' : 'signin'}">
+        ${signup ? '<p class="hint">make your account. you only need the setup code once.</p>' : ''}
+        <label class="field"><span>username</span><input name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
+        <label class="field"><span>password${signup ? ' <small>(10+ characters)</small>' : ''}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
+        ${signup ? '<label class="field"><span>setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>' : ''}
+        <button type="submit" class="primary">${signup ? 'create account ✿' : 'sign in ♡'}</button>
+      </form>
+      <button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'back to sign in' : 'first time? make an account'}</button>
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
     </section>`;
 }
-
-async function passkeyLogin() {
-  const { flowId, options } = await api('/passkey/login/options', { method: 'POST', body: {} });
-  const response = await startAuthentication({ optionsJSON: options });
-  await api('/passkey/login/verify', { method: 'POST', body: { flowId, response } });
-}
-
-async function passkeyRegister(setupCode) {
-  const { flowId, options } = await api('/passkey/register/options', { method: 'POST', body: { setupCode } });
-  const response = await startRegistration({ optionsJSON: options });
-  await api('/passkey/register/verify', { method: 'POST', body: { flowId, response } });
-}
-
-// Face ID prompts throw NotAllowedError when cancelled; say that kindly instead of the raw message.
-const authError = (e) => (e.name === 'NotAllowedError' ? 'cancelled — try again ♡' : e.message);
 
 function render() {
   tabs.hidden = false;
   for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === state.tab);
   app.innerHTML = { home: renderHome, check: renderCheck, month: renderMonth, settings: renderSettings }[state.tab]();
-  if (state.tab === 'settings') loadPasskeys();
   for (const f of app.querySelectorAll('[data-form=add],[data-form=check]')) updateTaxLine(f);
-}
-
-async function loadPasskeys() {
-  const list = app.querySelector('[data-passkeys]');
-  try {
-    const keys = await api('/passkeys');
-    list.innerHTML = keys.map((k) => `
-      <li class="row"><span class="emoji">🔑</span>
-        <span class="grow"><b>${esc(k.name)}${k.current ? ' <small class="pill">this one</small>' : ''}</b>
-          <small>${k.last_used_at ? `last used ${dayLabel(new Date(k.last_used_at).toISOString().slice(0, 10))}` : 'not used to sign in yet'}</small></span>
-        ${keys.length > 1 ? `<button class="x" data-del-passkey="${esc(k.id)}" aria-label="Remove ${esc(k.name)}">×</button>` : ''}
-      </li>`).join('');
-  } catch (e) {
-    list.innerHTML = `<li class="hint">${esc(e.message)}</li>`;
-  }
 }
 
 // ---------- events ----------
@@ -428,35 +400,11 @@ app.addEventListener('click', async (e) => {
   }
   const t = e.target.closest('button, a');
   if (!t) return;
-  if (t.dataset.passkeyLogin !== undefined) {
-    t.disabled = true;
-    try {
-      await passkeyLogin();
-      await start();
-    } catch (err) {
-      renderLogin(true, authError(err));
-    }
-  } else if (t.dataset.showSetup) {
-    state.showSetup = t.dataset.showSetup === '1';
-    renderLogin(true);
-  } else if (t.dataset.addPasskey !== undefined) {
-    try {
-      await passkeyRegister();
-      toast('added ✿');
-      loadPasskeys();
-    } catch (err) {
-      toast(authError(err));
-    }
-  } else if (t.dataset.delPasskey) {
-    if (!confirm('remove this passkey? that device will be signed out.')) return;
-    try {
-      await api('/passkeys/' + encodeURIComponent(t.dataset.delPasskey), { method: 'DELETE' });
-      loadPasskeys();
-    } catch (err) {
-      toast(err.message);
-    }
+  if (t.dataset.showSignup) {
+    state.showSignup = t.dataset.showSignup === '1';
+    renderLogin();
   } else if (t.dataset.signOutOthers !== undefined) {
-    await api('/sessions/sign-out-others', { method: 'POST' });
+    await api('/auth/revoke-other-sessions', { method: 'POST', body: {} });
     toast('other devices signed out ✿');
   } else if (t.dataset.month) {
     state.viewMonth = addMonths(state.viewMonth, +t.dataset.month);
@@ -479,8 +427,8 @@ app.addEventListener('click', async (e) => {
     toast('proud of u ♡');
     render();
   } else if (t.dataset.logout !== undefined) {
-    await api('/logout', { method: 'POST' });
-    renderLogin(true);
+    await api('/auth/sign-out', { method: 'POST', body: {} });
+    renderLogin();
   }
 });
 
@@ -495,14 +443,31 @@ app.addEventListener('submit', async (e) => {
   const kind = form.dataset.form;
   if (kind === 'add' || kind === 'check') return savePurchase(form);
   try {
-    if (kind === 'setup') {
+    if (kind === 'signin' || kind === 'signup') {
+      const username = form.username.value.trim().toLowerCase();
       try {
-        await passkeyRegister(form.setupCode.value);
+        if (kind === 'signup') {
+          await api('/auth/sign-up/email', {
+            method: 'POST',
+            headers: { 'x-setup-code': form.setupCode.value.trim() },
+            // Better Auth needs an email; she never sees or uses this one.
+            body: { username, name: username, email: `${username}@users.my-money.invalid`, password: form.password.value },
+          });
+        } else {
+          await api('/auth/sign-in/username', { method: 'POST', body: { username, password: form.password.value } });
+        }
       } catch (err) {
-        return renderLogin(false, authError(err));
+        return renderLogin(err.message);
       }
-      state.showSetup = false;
+      state.showSignup = false;
       await start();
+    } else if (kind === 'password') {
+      await api('/auth/change-password', {
+        method: 'POST',
+        body: { currentPassword: form.currentPassword.value, newPassword: form.newPassword.value, revokeOtherSessions: true },
+      });
+      form.reset();
+      toast('password changed ✿');
     } else if (kind === 'income') {
       const amountCents = toCents(form.amount.value);
       if (!form.source.value.trim() || !amountCents) return toast('add a source and amount ♡');
@@ -530,8 +495,9 @@ app.addEventListener('submit', async (e) => {
 });
 
 async function start() {
-  const { signedIn, hasPasskeys } = await api('/session');
-  if (!signedIn) return renderLogin(hasPasskeys);
+  const session = await api('/auth/get-session');
+  if (!session) return renderLogin();
+  state.user = session.user;
   [state.settings] = await Promise.all([api('/settings'), loadMonth(thisMonth())]);
   render();
 }

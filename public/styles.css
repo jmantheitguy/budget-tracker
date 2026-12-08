@@ -193,4 +193,4 @@ button, .button {
 .login .link { margin-top: 10px; background: none; font-weight: 600; font-size: 14px; }
 .login form .hint { margin-bottom: 14px; }
 .error { color: var(--red); font-size: 14px; margin: 12px 0 0; }
-.pill { display: inline !important; background: var(--pink-soft); color: var(--pink) !important; border-radius: 99px; padding: 1px 8px; font-size: 11px; }
+.signed-in { margin-bottom: 14px !important; }

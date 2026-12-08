@@ -6,19 +6,20 @@ Node 24+ (Express, built-in `node:sqlite`), plain JS front end, no build step.
 
 ## Sign-in
 
-Passkeys only (Face ID / Touch ID). There is no password to guess or phish.
+Username and password through [Better Auth](https://www.better-auth.com), stored in the same SQLite database as the app data.
 
-- **First device:** open the app, enter `SETUP_CODE`, and approve Face ID. That enrolls a passkey and signs in.
-- **New phone:** use "new phone? set it up" with the setup code, or "add this device" in Settings from a signed-in device.
-- Sessions are random tokens stored hashed in the database. They last 180 days after the last visit, and you can revoke them by signing out, removing a passkey, or "sign out other devices".
-- Setup code attempts are rate-limited per IP (5 per 15 min) and overall (20 per hour). Writes must come from the app's own origin.
+- **First time:** tap "first time? make an account" and enter a username, a password (10+ characters), and `SETUP_CODE`. Creating an account always needs the setup code, so nobody else can sign up.
+- Passwords are hashed with scrypt. Sessions last 90 days and renew while the app is in use. Settings has "change password" (signs out every other device) and "sign out other devices".
+- Sign-in is limited to 5 tries per 15 minutes and sign-up to 5 per hour, per IP. Limits are stored in the database, so they survive the app sleeping.
+- Every write, including sign-in, must come from the app's own origin.
 
 ## Environment
 
 | Variable | |
 | --- | --- |
-| `SETUP_CODE` | Required, 16+ characters. Only enrolls passkeys. Generate with `openssl rand -base64 24`. |
-| `APP_ORIGIN` | The public URL, such as `https://money.up.railway.app`. Passkeys are bound to this hostname, so changing the domain later means enrolling again. |
+| `SETUP_CODE` | Required, 16+ characters. Needed to create an account. Generate with `openssl rand -base64 24`. |
+| `BETTER_AUTH_SECRET` | Required, 32+ characters. Signs session cookies; changing it signs everyone out. Generate with `openssl rand -base64 32`. |
+| `APP_ORIGIN` | The public URL, such as `https://money.up.railway.app`. Requests from any other origin are refused. |
 | `DATA_DIR` | Where `money.db` lives. On Railway, mount a volume at `/data` and set `DATA_DIR=/data`. |
 
 ## Run locally

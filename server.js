@@ -13,8 +13,14 @@ if (!SETUP_CODE || SETUP_CODE.length < 16) {
   console.error('SETUP_CODE must be set to at least 16 characters');
   process.exit(1);
 }
-// The app's public URL, such as https://money.up.railway.app. Passkeys are bound to its hostname.
+// The app's public URL, such as https://money.up.railway.app. Writes from any other origin are refused.
 const ORIGIN = process.env.APP_ORIGIN?.replace(/\/$/, '');
+// Signs session cookies. Changing it signs everyone out.
+const AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
+if (!AUTH_SECRET || AUTH_SECRET.length < 32) {
+  console.error('BETTER_AUTH_SECRET must be set to at least 32 characters');
+  process.exit(1);
+}
 if (!ORIGIN) console.warn('APP_ORIGIN is not set; using each request\'s Host header (fine for local dev only)');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -51,7 +57,6 @@ const getSettings = () => {
 
 const app = express();
 app.set('trust proxy', 1); // Railway's edge is the one proxy in front; don't trust client-supplied X-Forwarded-For beyond it
-app.use(express.json({ limit: '20kb' }));
 app.disable('x-powered-by');
 app.use((_req, res, next) => {
   res.set({
@@ -64,9 +69,9 @@ app.use((_req, res, next) => {
 });
 
 app.get('/healthz', (_req, res) => res.send('ok'));
-app.use('/vendor/simplewebauthn', express.static('node_modules/@simplewebauthn/browser/esm'));
 
-mountAuth(app, db, { setupCode: SETUP_CODE, origin: ORIGIN });
+await mountAuth(app, db, { setupCode: SETUP_CODE, origin: ORIGIN, secret: AUTH_SECRET });
+app.use(express.json({ limit: '20kb' }));
 
 // --- validation ---
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
