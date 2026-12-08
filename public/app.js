@@ -96,12 +96,16 @@ function verdict(totalCents, categoryId) {
   const after = s.left - totalCents;
   const limit = state.settings.categoryLimitsCents[categoryId];
   const catAfter = (s.byCat[categoryId] || 0) + totalCents;
-  if (after < 0) return { tone: 'bad', title: 'Over budget', line: `This would put you ${money(-after)} over this month's budget.`, after, s };
+  const leftoverAfter = s.leftover - totalCents;
+  const base = { after, leftoverAfter, s };
+  if (after < 0) return { ...base, tone: 'bad', title: 'Over budget', line: `This would put you ${money(-after)} over this month's budget.` };
+  if (leftoverAfter < 0)
+    return { ...base, tone: 'bad', title: "More than you've brought in", line: `You've logged ${money(s.incomeTotal)} in this month. This would put you ${money(-leftoverAfter)} past it.` };
   if (limit && catAfter > limit)
-    return { tone: 'meh', title: 'Over category limit', line: `This fits the budget but puts ${categoryId} ${money(catAfter - limit)} over its ${money(limit)} limit.`, after, s };
+    return { ...base, tone: 'meh', title: 'Over category limit', line: `This fits the budget but puts ${categoryId} ${money(catAfter - limit)} over its ${money(limit)} limit.` };
   if (totalCents > s.left * 0.25)
-    return { tone: 'meh', title: 'Large purchase', line: `This is ${Math.round((totalCents / s.left) * 100)}% of what's left this month.`, after, s };
-  return { tone: 'good', title: 'Within budget', line: `You would have ${money(after)} left this month.`, after, s };
+    return { ...base, tone: 'meh', title: 'Large purchase', line: `This is ${Math.round((totalCents / s.left) * 100)}% of what's left in your budget this month.` };
+  return { ...base, tone: 'good', title: 'Within budget', line: `You would have ${money(after)} left in your budget and ${money(leftoverAfter)} left over.` };
 }
 
 // ---------- shared pieces ----------
@@ -192,13 +196,35 @@ const purchaseRow = (p) => `
 
 function hero(s) {
   const pct = s.budget > 0 ? Math.min(100, Math.max(0, (s.spent / s.budget) * 100)) : 100;
-  const perDay = s.daysLeft > 0 ? Math.max(0, s.left) / s.daysLeft : 0;
+  const perDay = s.daysLeft > 0 ? Math.max(0, Math.min(s.left, s.leftover)) / s.daysLeft : 0;
   return `
-    <section class="card hero ${s.left < 0 ? 'over' : ''}">
-      <p class="label">Budget left in ${esc(monthLabel(thisMonth()).split(' ')[0])}</p>
-      <p class="big">${money(s.left)}</p>
-      <div class="bar"><i style="width:${pct}%"></i></div>
-      <p class="sub">${money(s.spent)} of ${money(s.budget)} spent${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
+    <section class="card hero ${s.leftover < 0 ? 'over' : ''}">
+      <p class="label">Left over in ${esc(monthLabel(thisMonth()).split(' ')[0])} <small>(money in minus money out)</small></p>
+      <p class="big">${money(s.leftover)}</p>
+      <div class="inout">
+        <div><small>Money in</small><b class="pos">${money(s.incomeTotal)}</b></div>
+        <div><small>Money out</small><b>${money(s.spent)}</b></div>
+        <div><small>Budget left</small><b class="${s.left < 0 ? 'neg' : ''}">${money(s.left)}</b></div>
+      </div>
+      <div class="bar"><i class="${s.left < 0 ? 'over' : ''}" style="width:${pct}%"></i></div>
+      <p class="sub">${money(s.spent)} of ${money(s.budget)} budget spent${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
+    </section>`;
+}
+
+// Money in for a month: each income source, plus a form to add one.
+function incomeCard(s, ym) {
+  return `
+    <section class="card">
+      <h2>Money in</h2>
+      ${s.income.length ? `<ul class="list">${s.income.map((x) => `
+        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : '<p class="empty">No income logged this month.</p>'}
+      ${viewOnly() ? '' : `
+      <form data-form="income" data-month="${ym}" class="income-form">
+        <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" />
+        <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" /></div>
+        <button type="submit" class="primary small">Add</button>
+      </form>
+      <p class="hint">Enter savings, such as a Roth contribution, as a negative amount.</p>`}
     </section>`;
 }
 
@@ -208,6 +234,7 @@ function renderHome() {
   return `
     <header class="top"><h1>Overview</h1></header>
     ${hero(s)}
+    ${incomeCard(s, thisMonth())}
     ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : `
     <form class="card" data-form="add">
       <h2>Add a purchase</h2>
@@ -223,7 +250,7 @@ function renderHome() {
 
 function renderCheck() {
   return `
-    <header class="top"><h1>Check a purchase</h1><p class="lede">See how a purchase fits your budget, including tax.</p></header>
+    <header class="top"><h1>Check a purchase</h1><p class="lede">See how a purchase fits your money in and your budget, including tax.</p></header>
     <form class="card" data-form="check">
       ${purchaseFields('check')}
       <div data-verdict></div>
@@ -255,8 +282,8 @@ function renderVerdict(form, p) {
         <dt>Price</dt><dd>${money(p.priceCents)}</dd>
         <dt>Sales tax</dt><dd>${money(p.tax.taxCents)}</dd>
         <dt>Total</dt><dd><b>${money(p.totalCents)}</b></dd>
-        <dt>Left now</dt><dd>${money(v.s.left)}</dd>
-        <dt>Left after</dt><dd><b>${money(v.after)}</b></dd>
+        <dt>Budget left after</dt><dd><b>${money(v.after)}</b></dd>
+        <dt>Left over after</dt><dd><b class="${v.leftoverAfter < 0 ? 'neg' : ''}">${money(v.leftoverAfter)}</b></dd>
         ${v.s.daysLeft ? `<dt>Per day after</dt><dd>${money(Math.floor(perDay))} × ${v.s.daysLeft} days</dd>` : ''}
       </dl>
     </div>`;
@@ -316,13 +343,14 @@ function historyCard(viewing) {
       ${historyTakeaway(months)}
       <ul class="history">${months.map((m) => {
         const left = m.budgetCents - m.spentCents;
+        const net = m.incomeCents - m.spentCents;
         const pct = m.budgetCents > 0 ? Math.min(100, (m.spentCents / m.budgetCents) * 100) : 100;
         const name = new Date(+m.month.slice(0, 4), +m.month.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
         return `
         <li><button class="hrow ${m.month === viewing ? 'on' : ''}" data-goto-month="${m.month}">
           <span class="hname">${esc(name)}</span>
-          <span class="hmid"><span class="hamts">${dollars(m.spentCents)} <small>of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
-          <span class="hleft ${left < 0 ? 'neg' : 'pos'}">${dollars(Math.abs(left))}<small>${left < 0 ? 'over' : 'under'}</small></span>
+          <span class="hmid"><span class="hamts">In ${dollars(m.incomeCents)} · Out ${dollars(m.spentCents)} <small>of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
+          <span class="hleft ${net < 0 ? 'neg' : 'pos'}">${dollars(Math.abs(net))}<small>${net < 0 ? 'short' : 'left over'}</small></span>
           ${topCategories(m)}
         </button></li>`;
       }).join('')}</ul>
@@ -348,9 +376,9 @@ function renderMonth() {
       <button class="ghost round" data-month="1" aria-label="Next month" ${ym >= thisMonth() ? 'disabled' : ''}>›</button>
     </header>
     <section class="card stats">
-      <div><small>Income</small><b>${money(s.incomeTotal)}</b></div>
-      <div><small>Expenses</small><b>${money(s.spent)}</b></div>
-      <div><small>Income minus expenses</small><b class="${s.leftover < 0 ? 'neg' : 'pos'}">${money(s.leftover)}</b></div>
+      <div><small>Money in</small><b>${money(s.incomeTotal)}</b></div>
+      <div><small>Money out</small><b>${money(s.spent)}</b></div>
+      <div><small>Left over</small><b class="${s.leftover < 0 ? 'neg' : 'pos'}">${money(s.leftover)}</b></div>
       <p class="sub">Budget ${money(s.budget)} · ${s.left >= 0 ? `${money(s.left)} under` : `${money(-s.left)} over`} · Personal ${money(s.spent - s.content)} · Content ${money(s.content)}</p>
     </section>
     ${historyCard(ym)}
@@ -364,18 +392,7 @@ function renderMonth() {
       }).join('')}</ul>` : '<p class="empty">No spending yet.</p>'}
       <p class="sub cards">${CARDS.map((c) => `${c} ${money(s.byCard[c] || 0)}`).join(' · ')}</p>
     </section>
-    <section class="card">
-      <h2>Income</h2>
-      ${s.income.length ? `<ul class="list">${s.income.map((x) => `
-        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : ''}
-      ${viewOnly() ? '' : `
-      <form data-form="income" class="income-form">
-        <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" />
-        <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" /></div>
-        <button type="submit" class="primary small">Add</button>
-      </form>
-      <p class="hint">Enter savings, such as a Roth contribution, as a negative amount.</p>`}
-    </section>
+    ${incomeCard(s, ym)}
     <section class="card">
       <h2>Purchases</h2>
       ${Object.keys(byDay).length ? Object.entries(byDay).map(([day, ps]) => `<h3>${dayLabel(day)}</h3><ul class="list">${ps.map(purchaseRow).join('')}</ul>`).join('') : '<p class="empty">No purchases.</p>'}
@@ -665,7 +682,7 @@ app.addEventListener('submit', async (e) => {
     } else if (kind === 'income') {
       const amountCents = toCents(form.amount.value);
       if (!form.source.value.trim() || !amountCents) return toast('Enter a source and an amount.');
-      const ym = state.viewMonth;
+      const ym = form.dataset.month;
       const date = ym === thisMonth() ? today() : `${ym}-${pad(daysInMonth(ym))}`;
       const row = await api('/income', { method: 'POST', body: { source: form.source.value, amountCents, date } });
       state.months[ym].income.unshift(row);
