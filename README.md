@@ -22,6 +22,7 @@ Username and password through [Better Auth](https://www.better-auth.com), stored
 | `BETTER_AUTH_SECRET` | Required, 32+ characters. Signs session cookies; changing it signs everyone out. Generate with `openssl rand -base64 32`. |
 | `APP_ORIGIN` | The public URL, such as `https://money.up.railway.app`. Requests from any other origin are refused. |
 | `DATA_DIR` | Where `money.db` lives. On Railway, mount a volume at `/data` and set `DATA_DIR=/data`. |
+| `CATEGORY_SET` | Optional. `generic` uses everyday categories (Housing, Dining, Shopping, …) for demos; unset uses her own categories. |
 
 ## Run locally
 

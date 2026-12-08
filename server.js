@@ -3,7 +3,9 @@ import ExcelJS from 'exceljs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { CARDS, CATEGORIES, LOCATIONS, DEFAULT_SETTINGS, category, computeTax } from './public/shared.js';
+import { CARDS, CATEGORIES, LOCATIONS, DEFAULT_SETTINGS, category, computeTax, useCategories } from './public/shared.js';
+
+useCategories(process.env.CATEGORY_SET);
 import { mountAuth } from './auth.js';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -85,6 +87,7 @@ app.use((_req, res, next) => {
 });
 
 app.get('/healthz', (_req, res) => res.send('ok'));
+app.get('/config.json', (_req, res) => res.set('Cache-Control', 'no-cache').json({ categorySet: process.env.CATEGORY_SET || 'personal' }));
 
 await mountAuth(app, db, { setupCode: SETUP_CODE, origin: ORIGIN, secret: AUTH_SECRET });
 app.use(express.json({ limit: '20kb' }));

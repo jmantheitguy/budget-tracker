@@ -1,6 +1,6 @@
 // Network-first for the app shell so deploys show up immediately; the cache is only a fallback
 // for a bad connection. Data (/api) always comes from the server.
-const CACHE = 'monthly-money-v2';
+const CACHE = 'monthly-money-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 

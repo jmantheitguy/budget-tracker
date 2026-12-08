@@ -1,4 +1,4 @@
-import { CARDS, CATEGORIES, LOCATIONS, category, computeTax, money, toCents } from './shared.js';
+import { CARDS, CATEGORIES, LOCATIONS, category, computeTax, money, toCents, useCategories } from './shared.js';
 
 const app = document.getElementById('app');
 const tabs = document.getElementById('tabs');
@@ -53,7 +53,7 @@ async function api(path, { method = 'GET', body, headers = {} } = {}) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(res.status === 429 ? 'too many tries, wait a bit ♡' : err.error || err.message || 'Something went wrong');
+    throw new Error(res.status === 429 ? 'Too many attempts. Try again in a few minutes.' : err.error || err.message || 'Something went wrong');
   }
   return res.status === 204 ? null : res.json();
 }
@@ -96,12 +96,12 @@ function verdict(totalCents, categoryId) {
   const after = s.left - totalCents;
   const limit = state.settings.categoryLimitsCents[categoryId];
   const catAfter = (s.byCat[categoryId] || 0) + totalCents;
-  if (after < 0) return { tone: 'bad', title: 'naur 🙅‍♀️', line: `this puts you ${money(-after)} over this month's budget`, after, s };
+  if (after < 0) return { tone: 'bad', title: 'Over budget', line: `This would put you ${money(-after)} over this month's budget.`, after, s };
   if (limit && catAfter > limit)
-    return { tone: 'meh', title: 'hmm… maybe not 🤔', line: `it fits, but puts ${categoryId.toLowerCase()} ${money(catAfter - limit)} over its ${money(limit)} limit`, after, s };
+    return { tone: 'meh', title: 'Over category limit', line: `This fits the budget but puts ${categoryId} ${money(catAfter - limit)} over its ${money(limit)} limit.`, after, s };
   if (totalCents > s.left * 0.25)
-    return { tone: 'meh', title: 'hmm… sleep on it 🤔', line: `that's ${Math.round((totalCents / s.left) * 100)}% of what's left this month`, after, s };
-  return { tone: 'good', title: 'go for it ✿', line: `you'll still have ${money(after)} left this month`, after, s };
+    return { tone: 'meh', title: 'Large purchase', line: `This is ${Math.round((totalCents / s.left) * 100)}% of what's left this month.`, after, s };
+  return { tone: 'good', title: 'Within budget', line: `You would have ${money(after)} left this month.`, after, s };
 }
 
 // ---------- shared pieces ----------
@@ -113,23 +113,23 @@ const chips = (name, options, selected, cls = '') =>
 const chipValue = (form, name) => form.querySelector(`.chips[data-name="${name}"] .on`)?.dataset.value;
 
 const categoryChips = (selected) =>
-  chips('category', CATEGORIES.map((c) => ({ value: c.id, label: `${c.emoji} ${esc(c.id.toLowerCase())}` })), selected, 'wrap');
+  chips('category', CATEGORIES.map((c) => ({ value: c.id, label: esc(c.id) })), selected, 'wrap');
 
 function purchaseFields(kind) {
   return `
-    <label class="field"><span>${kind === 'check' ? 'what do you want?' : "what'd you buy?"}</span>
-      <input name="item" autocomplete="off" maxlength="120" placeholder="${kind === 'check' ? 'cute bag from soho' : 'iced coffee'}" required /></label>
-    <label class="field money-field"><span>${kind === 'check' ? 'price tag' : 'price'} <small>(before tax)</small></span>
+    <label class="field"><span>Item</span>
+      <input name="item" autocomplete="off" maxlength="120" placeholder="e.g. Coffee" required /></label>
+    <label class="field money-field"><span>Price <small>(before tax)</small></span>
       <div class="money-input"><b>$</b><input name="price" inputmode="decimal" autocomplete="off" placeholder="0.00" required /></div></label>
-    <div class="field"><span>category</span>${categoryChips(null)}</div>
-    <div class="field"><span>sales tax</span>${chips('location', LOCATIONS.map((l) => ({ value: l.id, label: esc(l.label) })), state.prefs.location)}
+    <div class="field"><span>Category</span>${categoryChips(null)}</div>
+    <div class="field"><span>Sales tax</span>${chips('location', LOCATIONS.map((l) => ({ value: l.id, label: esc(l.label) })), state.prefs.location)}
       <p class="taxline" data-taxline></p></div>`;
 }
 
 const cardAndContent = (kind) => `
-  <div class="field"><span>which card?</span>${chips('card', CARDS.map((c) => ({ value: c, label: c })), state.prefs.card)}</div>
-  <label class="toggle"><input type="checkbox" name="content" /> <span>🎬 content expense <small>(business, for the CPA)</small></span></label>
-  ${kind === 'add' ? `<label class="field inline"><span>date</span><input type="date" name="date" value="${today()}" max="${today()}" /></label>` : ''}`;
+  <div class="field"><span>Card</span>${chips('card', CARDS.map((c) => ({ value: c, label: c })), state.prefs.card)}</div>
+  <label class="toggle"><input type="checkbox" name="content" /> <span>Content expense <small>(business, for the CPA)</small></span></label>
+  ${kind === 'add' ? `<label class="field inline"><span>Date</span><input type="date" name="date" value="${today()}" max="${today()}" /></label>` : ''}`;
 
 function readPurchase(form) {
   const priceCents = toCents(form.price.value);
@@ -152,7 +152,7 @@ function readPurchase(form) {
 function updateTaxLine(form) {
   const p = readPurchase(form);
   const el = form.querySelector('[data-taxline]');
-  if (!p.tax) el.innerHTML = p.location === 'none' ? 'type the total you paid' : '&nbsp;';
+  if (!p.tax) el.innerHTML = p.location === 'none' ? 'Enter the total you paid.' : '&nbsp;';
   else if (p.tax.taxCents) el.innerHTML = `+ ${money(p.tax.taxCents)} tax (${p.tax.rate}%) → <b>${money(p.totalCents)}</b>`;
   else el.innerHTML = p.tax.note ? `${esc(p.tax.note)} → <b>${money(p.totalCents)}</b>` : `<b>${money(p.totalCents)}</b>`;
   if (form.dataset.form === 'check') renderVerdict(form, p);
@@ -160,10 +160,10 @@ function updateTaxLine(form) {
 
 async function savePurchase(form) {
   const p = readPurchase(form);
-  if (!p.item) return toast('type what you bought ♡');
-  if (!(p.priceCents > 0)) return toast('add a price ♡');
-  if (!p.category) return toast('pick a category ♡');
-  if (!p.card) return toast('pick a card ♡');
+  if (!p.item) return toast('Enter an item.');
+  if (!(p.priceCents > 0)) return toast('Enter a price.');
+  if (!p.category) return toast('Choose a category.');
+  if (!p.card) return toast('Choose a card.');
   const btn = form.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
@@ -174,7 +174,7 @@ async function savePurchase(form) {
     const ym = row.date.slice(0, 7);
     if (state.months[ym]) state.months[ym].purchases.unshift(row);
     state.months[ym]?.purchases.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-    toast(`saved ${money(total(row))} ✿`);
+    toast(`Saved ${money(total(row))}`);
     state.tab = 'home';
     render();
   } catch (e) {
@@ -185,8 +185,7 @@ async function savePurchase(form) {
 
 const purchaseRow = (p) => `
   <li class="row">
-    <span class="emoji">${category(p.category)?.emoji ?? '✨'}</span>
-    <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category.toLowerCase())} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · 🎬' : ''}</small></span>
+    <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category)} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · Content' : ''}</small></span>
     <span class="amt">${money(total(p))}</span>
     ${viewOnly() ? '' : `<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
   </li>`;
@@ -196,7 +195,7 @@ function hero(s) {
   const perDay = s.daysLeft > 0 ? Math.max(0, s.left) / s.daysLeft : 0;
   return `
     <section class="card hero ${s.left < 0 ? 'over' : ''}">
-      <p class="label">budget left for ${esc(monthLabel(thisMonth()).split(' ')[0].toLowerCase())}</p>
+      <p class="label">Budget left in ${esc(monthLabel(thisMonth()).split(' ')[0])}</p>
       <p class="big">${money(s.left)}</p>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <p class="sub">${money(s.spent)} of ${money(s.budget)} spent${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
@@ -207,32 +206,32 @@ function hero(s) {
 function renderHome() {
   const s = summary(thisMonth());
   return `
-    <header class="top"><h1>✿ my money ✿</h1></header>
+    <header class="top"><h1>Overview</h1></header>
     ${hero(s)}
-    ${viewOnly() ? '<p class="banner">👀 view only: you can see her budget but not change it</p>' : `
+    ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : `
     <form class="card" data-form="add">
-      <h2>add a purchase</h2>
+      <h2>Add a purchase</h2>
       ${purchaseFields('add')}
       ${cardAndContent('add')}
-      <button type="submit" class="primary">add it ✿</button>
+      <button type="submit" class="primary">Add purchase</button>
     </form>`}
     <section class="card">
-      <h2>recent</h2>
-      ${s.purchases.length ? `<ul class="list">${s.purchases.slice(0, 8).map(purchaseRow).join('')}</ul>` : '<p class="empty">nothing yet this month ♡</p>'}
+      <h2>Recent purchases</h2>
+      ${s.purchases.length ? `<ul class="list">${s.purchases.slice(0, 8).map(purchaseRow).join('')}</ul>` : '<p class="empty">No purchases this month.</p>'}
     </section>`;
 }
 
 function renderCheck() {
   return `
-    <header class="top"><h1>should i buy it?</h1><p class="lede">good purchase or naur — tax included</p></header>
+    <header class="top"><h1>Check a purchase</h1><p class="lede">See how a purchase fits your budget, including tax.</p></header>
     <form class="card" data-form="check">
       ${purchaseFields('check')}
       <div data-verdict></div>
       <div data-buy hidden>
         ${cardAndContent('check')}
         <div class="two">
-          <button type="button" class="ghost" data-skip>naur, skip it</button>
-          <button type="submit" class="primary">bought it — log it</button>
+          <button type="button" class="ghost" data-skip>Skip it</button>
+          <button type="submit" class="primary">Bought it</button>
         </div>
       </div>
     </form>`;
@@ -242,7 +241,7 @@ function renderVerdict(form, p) {
   const box = form.querySelector('[data-verdict]');
   const buy = form.querySelector('[data-buy]');
   if (!p.tax) {
-    box.innerHTML = '<p class="hint">add a price and pick a category to see if it fits ♡</p>';
+    box.innerHTML = '<p class="hint">Enter a price and choose a category to see how it fits.</p>';
     buy.hidden = true;
     return;
   }
@@ -253,12 +252,12 @@ function renderVerdict(form, p) {
       <p class="vtitle">${v.title}</p>
       <p>${esc(v.line)}</p>
       <dl>
-        <dt>price</dt><dd>${money(p.priceCents)}</dd>
-        <dt>sales tax</dt><dd>${money(p.tax.taxCents)}</dd>
-        <dt>you'd pay</dt><dd><b>${money(p.totalCents)}</b></dd>
-        <dt>left now</dt><dd>${money(v.s.left)}</dd>
-        <dt>left after</dt><dd><b>${money(v.after)}</b></dd>
-        ${v.s.daysLeft ? `<dt>per day after</dt><dd>${money(Math.floor(perDay))} × ${v.s.daysLeft} days</dd>` : ''}
+        <dt>Price</dt><dd>${money(p.priceCents)}</dd>
+        <dt>Sales tax</dt><dd>${money(p.tax.taxCents)}</dd>
+        <dt>Total</dt><dd><b>${money(p.totalCents)}</b></dd>
+        <dt>Left now</dt><dd>${money(v.s.left)}</dd>
+        <dt>Left after</dt><dd><b>${money(v.after)}</b></dd>
+        ${v.s.daysLeft ? `<dt>Per day after</dt><dd>${money(Math.floor(perDay))} × ${v.s.daysLeft} days</dd>` : ''}
       </dl>
     </div>`;
   buy.hidden = false;
@@ -267,7 +266,7 @@ function renderVerdict(form, p) {
 // Whole dollars keep the history rows on one line; the month view has the exact amounts.
 const dollars = (c) => '$' + Math.round(c / 100).toLocaleString('en-US');
 
-const catLabel = (id) => `${category(id)?.emoji ?? '✨'} ${esc(id.toLowerCase())}`;
+const catLabel = (id) => esc(id);
 
 // The month's three biggest categories, plus any other one that went past its limit.
 function topCategories(m) {
@@ -289,11 +288,11 @@ function historyTakeaway(months) {
   }
   const [worst, count] = Object.entries(over).sort((a, b) => b[1] - a[1] || totals[b[0]] - totals[a[0]])[0] ?? [];
   if (worst) {
-    return `<p class="takeaway over">most often over its limit: <b>${catLabel(worst)}</b>, ${count} of ${months.length} month${months.length === 1 ? '' : 's'}</p>`;
+    return `<p class="takeaway over">Most often over its limit: <b>${catLabel(worst)}</b>, ${count} of ${months.length} month${months.length === 1 ? '' : 's'}</p>`;
   }
   const [biggest, total] = Object.entries(totals).sort((a, b) => b[1] - a[1])[0] ?? [];
   if (!biggest) return '';
-  return `<p class="takeaway">biggest spending: <b>${catLabel(biggest)}</b>, ${dollars(total)} in these months${Object.keys(state.settings.categoryLimitsCents).length ? '' : '. set category limits to see what goes over'}</p>`;
+  return `<p class="takeaway">Biggest category: <b>${catLabel(biggest)}</b>, ${dollars(total)} in these months${Object.keys(state.settings.categoryLimitsCents).length ? '' : '. Set category limits in Settings to track overspending.'}</p>`;
 }
 
 // The last 12 months at a glance; tapping one opens it.
@@ -308,17 +307,17 @@ function historyCard(viewing) {
       toast(e.message);
     });
   }
-  if (!Array.isArray(state.history)) return '<section class="card"><h2>history</h2><p class="hint">loading…</p></section>';
+  if (!Array.isArray(state.history)) return '<section class="card"><h2>History</h2><p class="hint">Loading…</p></section>';
   const first = state.history.findLastIndex((m) => m.purchases || m.incomeCents);
   const months = first < 0 ? state.history.slice(0, 1) : state.history.slice(0, first + 1);
   return `
     <section class="card">
-      <h2>history <small>(last ${months.length} month${months.length === 1 ? '' : 's'})</small></h2>
+      <h2>History <small>(last ${months.length} month${months.length === 1 ? '' : 's'})</small></h2>
       ${historyTakeaway(months)}
       <ul class="history">${months.map((m) => {
         const left = m.budgetCents - m.spentCents;
         const pct = m.budgetCents > 0 ? Math.min(100, (m.spentCents / m.budgetCents) * 100) : 100;
-        const name = new Date(+m.month.slice(0, 4), +m.month.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).toLowerCase();
+        const name = new Date(+m.month.slice(0, 4), +m.month.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
         return `
         <li><button class="hrow ${m.month === viewing ? 'on' : ''}" data-goto-month="${m.month}">
           <span class="hname">${esc(name)}</span>
@@ -335,7 +334,7 @@ function renderMonth() {
   const data = state.months[ym];
   if (!data) {
     loadMonth(ym).then(render, (e) => toast(e.message));
-    return `<header class="top"><h1>${esc(monthLabel(ym).toLowerCase())}</h1></header><p class="loading">✿</p>`;
+    return `<header class="top"><h1>${esc(monthLabel(ym))}</h1></header><p class="loading">Loading…</p>`;
   }
   const s = summary(ym);
   const limits = data.limitsCents ?? state.settings.categoryLimitsCents;
@@ -345,42 +344,41 @@ function renderMonth() {
   return `
     <header class="top month-nav">
       <button class="ghost round" data-month="-1" aria-label="Previous month">‹</button>
-      <h1>${esc(monthLabel(ym).toLowerCase())}</h1>
+      <h1>${esc(monthLabel(ym))}</h1>
       <button class="ghost round" data-month="1" aria-label="Next month" ${ym >= thisMonth() ? 'disabled' : ''}>›</button>
     </header>
     <section class="card stats">
-      <div><small>total income 💖</small><b>${money(s.incomeTotal)}</b></div>
-      <div><small>total expenses 🧾</small><b>${money(s.spent)}</b></div>
-      <div><small>leftover ✨</small><b class="${s.leftover < 0 ? 'neg' : 'pos'}">${money(s.leftover)}</b></div>
-      <p class="cheer">${s.leftover >= 0 ? 'yay ur in the green ✿' : 'oops overspent this month, its ok tho ♡'}</p>
-      <p class="sub">budget ${money(s.budget)} · ${s.left >= 0 ? `${money(s.left)} under` : `${money(-s.left)} over`} · personal ${money(s.spent - s.content)} · content ${money(s.content)}</p>
+      <div><small>Income</small><b>${money(s.incomeTotal)}</b></div>
+      <div><small>Expenses</small><b>${money(s.spent)}</b></div>
+      <div><small>Income minus expenses</small><b class="${s.leftover < 0 ? 'neg' : 'pos'}">${money(s.leftover)}</b></div>
+      <p class="sub">Budget ${money(s.budget)} · ${s.left >= 0 ? `${money(s.left)} under` : `${money(-s.left)} over`} · Personal ${money(s.spent - s.content)} · Content ${money(s.content)}</p>
     </section>
     ${historyCard(ym)}
     <section class="card">
-      <h2>by category</h2>
+      <h2>By category</h2>
       ${cats.length ? `<ul class="bars">${cats.map((c) => {
         const spent = s.byCat[c.id] || 0;
         const lim = limits[c.id];
         const w = lim ? Math.min(100, (spent / lim) * 100) : Math.min(100, (spent / Math.max(1, s.spent)) * 100);
-        return `<li><span>${c.emoji} ${esc(c.id.toLowerCase())}</span><span class="amt ${lim && spent > lim ? 'neg' : ''}">${money(spent)}${lim ? ` <small>/ ${money(lim)}</small>` : ''}</span><div class="bar"><i class="${lim && spent > lim ? 'over' : ''}" style="width:${w}%"></i></div></li>`;
-      }).join('')}</ul>` : '<p class="empty">no spending yet ♡</p>'}
+        return `<li><span>${esc(c.id)}</span><span class="amt ${lim && spent > lim ? 'neg' : ''}">${money(spent)}${lim ? ` <small>/ ${money(lim)}</small>` : ''}</span><div class="bar"><i class="${lim && spent > lim ? 'over' : ''}" style="width:${w}%"></i></div></li>`;
+      }).join('')}</ul>` : '<p class="empty">No spending yet.</p>'}
       <p class="sub cards">${CARDS.map((c) => `${c} ${money(s.byCard[c] || 0)}`).join(' · ')}</p>
     </section>
     <section class="card">
-      <h2>income 💖</h2>
+      <h2>Income</h2>
       ${s.income.length ? `<ul class="list">${s.income.map((x) => `
         <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : ''}
       ${viewOnly() ? '' : `
       <form data-form="income" class="income-form">
-        <input name="source" placeholder="twitch, patreon, kofi…" maxlength="120" autocomplete="off" />
+        <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" />
         <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" /></div>
-        <button type="submit" class="primary small">add</button>
+        <button type="submit" class="primary small">Add</button>
       </form>
-      <p class="hint">savings like a roth contribution can go in as a negative amount</p>`}
+      <p class="hint">Enter savings, such as a Roth contribution, as a negative amount.</p>`}
     </section>
     <section class="card">
-      <h2>purchases</h2>
-      ${Object.keys(byDay).length ? Object.entries(byDay).map(([day, ps]) => `<h3>${dayLabel(day)}</h3><ul class="list">${ps.map(purchaseRow).join('')}</ul>`).join('') : '<p class="empty">nothing logged ♡</p>'}
+      <h2>Purchases</h2>
+      ${Object.keys(byDay).length ? Object.entries(byDay).map(([day, ps]) => `<h3>${dayLabel(day)}</h3><ul class="list">${ps.map(purchaseRow).join('')}</ul>`).join('') : '<p class="empty">No purchases.</p>'}
     </section>`;
 }
 
@@ -388,58 +386,58 @@ function renderSettings() {
   const st = state.settings;
   const year = new Date().getFullYear();
   return `
-    <header class="top"><h1>settings</h1></header>
+    <header class="top"><h1>Settings</h1></header>
 ${viewOnly() ? `
     <section class="card">
-      <h2>her budget <small>(view only)</small></h2>
+      <h2>Budget <small>(view only)</small></h2>
       <dl class="readonly">
-        <dt>monthly budget</dt><dd>${money(st.monthlyBudgetCents)}</dd>
+        <dt>Monthly budget</dt><dd>${money(st.monthlyBudgetCents)}</dd>
         <dt>NYC tax</dt><dd>${st.taxRates.nyc}%</dd>
         <dt>Texas tax</dt><dd>${st.taxRates.tx}%</dd>
-        ${CATEGORIES.filter((c) => st.categoryLimitsCents[c.id]).map((c) => `<dt>${c.emoji} ${esc(c.id.toLowerCase())} limit</dt><dd>${money(st.categoryLimitsCents[c.id])}</dd>`).join('')}
+        ${CATEGORIES.filter((c) => st.categoryLimitsCents[c.id]).map((c) => `<dt>${esc(c.id)} limit</dt><dd>${money(st.categoryLimitsCents[c.id])}</dd>`).join('')}
       </dl>
     </section>
     <section class="card">
-      <h2>people 👥</h2>
-      <ul class="list" data-people><li class="hint">loading…</li></ul>
+      <h2>People</h2>
+      <ul class="list" data-people><li class="hint">Loading…</li></ul>
       <form data-form="create-user" class="people-form">
-        <h3>add an account</h3>
-        <label class="field"><span>username</span><input name="newUsername" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
-        <label class="field"><span>temporary password <small>(10+ characters, she can change it)</small></span><input name="tempPassword" type="text" autocomplete="off" minlength="10" required /></label>
-        <button type="submit" class="primary">add account</button>
+        <h3>Add an account</h3>
+        <label class="field"><span>Username</span><input name="newUsername" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
+        <label class="field"><span>Temporary password <small>(10+ characters; they can change it)</small></span><input name="tempPassword" type="text" autocomplete="off" minlength="10" required /></label>
+        <button type="submit" class="primary">Add account</button>
       </form>
     </section>` : `
     <form class="card" data-form="settings">
-      <label class="field"><span>monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
+      <label class="field"><span>Monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
       <div class="two">
         <label class="field"><span>NYC tax %</span><input name="nyc" inputmode="decimal" value="${st.taxRates.nyc}" /></label>
         <label class="field"><span>Texas tax %</span><input name="tx" inputmode="decimal" value="${st.taxRates.tx}" /></label>
       </div>
-      <h2>category limits <small>(optional, per month)</small></h2>
+      <h2>Category limits <small>(optional, per month)</small></h2>
       <div class="limits">${CATEGORIES.map((c) => `
-        <label><span>${c.emoji} ${esc(c.id.toLowerCase())}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
+        <label><span>${esc(c.id)}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
       </div>
-      <button type="submit" class="primary">save settings</button>
+      <button type="submit" class="primary">Save settings</button>
     </form>`}
     <section class="card">
-      <h2>for the CPA 🧾</h2>
-      <p class="hint">an excel file with a monthly summary, spending by category, content (business) expenses, every purchase, and income.</p>
+      <h2>Export for CPA</h2>
+      <p class="hint">An Excel file with a monthly summary, spending by category, content (business) expenses, every purchase, and income.</p>
       <div class="two">
-        <a class="button ghost" href="/api/export/${year - 1}.xlsx" download>${year - 1} excel</a>
-        <a class="button primary" href="/api/export/${year}.xlsx" download>${year} excel</a>
+        <a class="button ghost" href="/api/export/${year - 1}.xlsx" download>${year - 1} (Excel)</a>
+        <a class="button primary" href="/api/export/${year}.xlsx" download>${year} (Excel)</a>
       </div>
     </section>
     <form class="card" data-form="password">
-      <h2>account 🔐</h2>
-      <p class="hint signed-in">signed in as <b>${esc(state.user?.username ?? '')}</b></p>
+      <h2>Account</h2>
+      <p class="hint signed-in">Signed in as <b>${esc(state.user?.username ?? '')}</b></p>
       <input type="text" name="username" autocomplete="username" value="${esc(state.user?.username ?? '')}" hidden />
-      <label class="field"><span>current password</span><input name="currentPassword" type="password" autocomplete="current-password" required /></label>
-      <label class="field"><span>new password <small>(10+ characters)</small></span><input name="newPassword" type="password" autocomplete="new-password" minlength="10" required /></label>
-      <button type="submit" class="primary">change password</button>
-      <p class="hint">changing it signs out every other device</p>
+      <label class="field"><span>Current password</span><input name="currentPassword" type="password" autocomplete="current-password" required /></label>
+      <label class="field"><span>New password <small>(10+ characters)</small></span><input name="newPassword" type="password" autocomplete="new-password" minlength="10" required /></label>
+      <button type="submit" class="primary">Change password</button>
+      <p class="hint">Changing your password signs out your other devices.</p>
     </form>
-    <section class="card"><button class="ghost" data-sign-out-others>sign out other devices</button></section>
-    <section class="card"><button class="ghost" data-logout>sign out</button></section>`;
+    <section class="card"><button class="ghost" data-sign-out-others>Sign out other devices</button></section>
+    <section class="card"><button class="ghost" data-logout>Sign out</button></section>`;
 }
 
 function renderLogin(error = '') {
@@ -447,15 +445,15 @@ function renderLogin(error = '') {
   const signup = state.showSignup;
   app.innerHTML = `
     <section class="card login">
-      <h1>✿ my money ✿</h1>
+      <h1>${signup ? 'Create the admin account' : 'Sign in'}</h1>
       <form data-form="${signup ? 'signup' : 'signin'}">
-        ${signup ? '<p class="hint">this first account is the admin: it can add people and view the budget, but not edit it.</p>' : ''}
-        <label class="field"><span>username</span><input name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
-        <label class="field"><span>password${signup ? ' <small>(10+ characters)</small>' : ''}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
-        ${signup ? '<label class="field"><span>setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>' : ''}
-        <button type="submit" class="primary">${signup ? 'create account ✿' : 'sign in ♡'}</button>
+        ${signup ? '<p class="hint">This first account is the admin. It can add people and view the budget, but not edit it.</p>' : ''}
+        <label class="field"><span>Username</span><input name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
+        <label class="field"><span>Password${signup ? ' <small>(10+ characters)</small>' : ''}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
+        ${signup ? '<label class="field"><span>Setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>' : ''}
+        <button type="submit" class="primary">${signup ? 'Create account' : 'Sign in'}</button>
       </form>
-      ${state.signupOpen ? `<button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'back to sign in' : 'first time? make the admin account'}</button>` : ''}
+      ${state.signupOpen ? `<button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'Back to sign in' : 'First time? Create the admin account'}</button>` : ''}
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
     </section>`;
 }
@@ -463,7 +461,6 @@ function renderLogin(error = '') {
 function render() {
   tabs.hidden = false;
   tabs.querySelector('[data-tab=check]').hidden = viewOnly();
-  tabs.style.gridTemplateColumns = `repeat(${viewOnly() ? 3 : 4}, 1fr)`;
   for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === state.tab);
   app.innerHTML = { home: renderHome, check: renderCheck, month: renderMonth, settings: renderSettings }[state.tab]();
   for (const f of app.querySelectorAll('[data-form=add],[data-form=check]')) updateTaxLine(f);
@@ -476,13 +473,13 @@ async function loadPeople() {
     const { users } = await api('/auth/admin/list-users?limit=50&sortBy=createdAt');
     list.innerHTML = users.map((u) => `
       <li class="row person">
-        <span class="grow"><b>${esc(u.username ?? u.name)}${u.role === 'admin' ? ' <small class="pill">admin</small>' : ''}</b>
-          <small>joined ${dayLabel(u.createdAt.slice(0, 10))}</small></span>
+        <span class="grow"><b>${esc(u.username ?? u.name)}${u.role === 'admin' ? ' <small class="pill">Admin</small>' : ''}</b>
+          <small>Joined ${dayLabel(u.createdAt.slice(0, 10))}</small></span>
         ${u.role === 'admin' ? '' : `
         <span class="person-actions">
-          <button class="ghost small" data-reset-user="${esc(u.id)}" data-name="${esc(u.username)}">reset password</button>
-          <button class="ghost small" data-signout-user="${esc(u.id)}" data-name="${esc(u.username)}">sign out</button>
-          <button class="ghost small danger" data-remove-user="${esc(u.id)}" data-name="${esc(u.username)}">remove</button>
+          <button class="ghost small" data-reset-user="${esc(u.id)}" data-name="${esc(u.username)}">Reset password</button>
+          <button class="ghost small" data-signout-user="${esc(u.id)}" data-name="${esc(u.username)}">Sign out</button>
+          <button class="ghost small danger" data-remove-user="${esc(u.id)}" data-name="${esc(u.username)}">Remove</button>
         </span>`}
       </li>`).join('');
   } catch (e) {
@@ -519,24 +516,24 @@ app.addEventListener('click', async (e) => {
     state.showSignup = t.dataset.showSignup === '1';
     renderLogin();
   } else if (t.dataset.resetUser) {
-    const pw = prompt(`new password for ${t.dataset.name} (10+ characters). this also signs them out everywhere.`);
+    const pw = prompt(`New password for ${t.dataset.name} (10+ characters). This also signs them out everywhere.`);
     if (!pw) return;
     try {
       await api('/auth/admin/set-user-password', { method: 'POST', body: { userId: t.dataset.resetUser, newPassword: pw } });
       await api('/auth/admin/revoke-user-sessions', { method: 'POST', body: { userId: t.dataset.resetUser } });
-      toast(`password reset for ${t.dataset.name} ✿`);
+      toast(`Password reset for ${t.dataset.name}`);
     } catch (err) {
       toast(err.message);
     }
   } else if (t.dataset.signoutUser) {
     try {
       await api('/auth/admin/revoke-user-sessions', { method: 'POST', body: { userId: t.dataset.signoutUser } });
-      toast(`${t.dataset.name} signed out everywhere`);
+      toast(`${t.dataset.name} was signed out everywhere`);
     } catch (err) {
       toast(err.message);
     }
   } else if (t.dataset.removeUser) {
-    if (!confirm(`remove ${t.dataset.name}'s account? her budget data stays.`)) return;
+    if (!confirm(`Remove ${t.dataset.name}'s account? The budget data stays.`)) return;
     try {
       await api('/auth/admin/remove-user', { method: 'POST', body: { userId: t.dataset.removeUser } });
       loadPeople();
@@ -545,7 +542,7 @@ app.addEventListener('click', async (e) => {
     }
   } else if (t.dataset.signOutOthers !== undefined) {
     await api('/auth/revoke-other-sessions', { method: 'POST', body: {} });
-    toast('other devices signed out ✿');
+    toast('Other devices signed out');
   } else if (t.dataset.gotoMonth) {
     state.viewMonth = t.dataset.gotoMonth;
     render();
@@ -556,7 +553,7 @@ app.addEventListener('click', async (e) => {
   } else if (t.dataset.delPurchase || t.dataset.delIncome) {
     const isP = !!t.dataset.delPurchase;
     const id = +(t.dataset.delPurchase || t.dataset.delIncome);
-    if (!confirm(isP ? 'delete this purchase?' : 'delete this income?')) return;
+    if (!confirm(isP ? 'Delete this purchase?' : 'Delete this income?')) return;
     try {
       await api(`/${isP ? 'purchases' : 'income'}/${id}`, { method: 'DELETE' });
       for (const m of Object.values(state.months)) {
@@ -568,7 +565,7 @@ app.addEventListener('click', async (e) => {
       toast(err.message);
     }
   } else if (t.dataset.skip) {
-    toast('proud of u ♡');
+    toast('Skipped');
     render();
   } else if (t.dataset.logout !== undefined) {
     await api('/auth/sign-out', { method: 'POST', body: {} });
@@ -615,7 +612,7 @@ app.addEventListener('submit', async (e) => {
         body: { name, email: `${name}@users.my-money.invalid`, password: form.tempPassword.value, data: { username: name, displayUsername: name } },
       });
       form.reset();
-      toast(`added ${name} ✿`);
+      toast(`Added ${name}`);
       loadPeople();
     } else if (kind === 'password') {
       await api('/auth/change-password', {
@@ -623,10 +620,10 @@ app.addEventListener('submit', async (e) => {
         body: { currentPassword: form.currentPassword.value, newPassword: form.newPassword.value, revokeOtherSessions: true },
       });
       form.reset();
-      toast('password changed ✿');
+      toast('Password changed');
     } else if (kind === 'income') {
       const amountCents = toCents(form.amount.value);
-      if (!form.source.value.trim() || !amountCents) return toast('add a source and amount ♡');
+      if (!form.source.value.trim() || !amountCents) return toast('Enter a source and an amount.');
       const ym = state.viewMonth;
       const date = ym === thisMonth() ? today() : `${ym}-${pad(daysInMonth(ym))}`;
       const row = await api('/income', { method: 'POST', body: { source: form.source.value, amountCents, date } });
@@ -646,7 +643,7 @@ app.addEventListener('submit', async (e) => {
         state.months[thisMonth()].budgetCents = state.settings.monthlyBudgetCents;
         state.months[thisMonth()].limitsCents = state.settings.categoryLimitsCents;
       }
-      toast('saved ✿');
+      toast('Settings saved');
       render();
     }
   } catch (err) {
@@ -655,6 +652,7 @@ app.addEventListener('submit', async (e) => {
 });
 
 async function start() {
+  useCategories((await fetch('/config.json').then((r) => r.json())).categorySet);
   const session = await api('/auth/get-session');
   if (!session) {
     state.signupOpen = (await api('/signup-open')).open;
@@ -674,5 +672,5 @@ document.addEventListener('visibilitychange', () => {
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 start().catch((e) => {
-  app.innerHTML = `<p class="loading">couldn't load ♡<br><small>${esc(e.message)}</small></p>`;
+  app.innerHTML = `<p class="loading">Couldn't load the app.<br><small>${esc(e.message)}</small></p>`;
 });
