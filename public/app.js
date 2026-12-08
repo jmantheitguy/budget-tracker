@@ -218,10 +218,11 @@ function hero(s) {
 }
 
 // Money in for a month: each income source, plus a form to add one.
-function incomeCard(s, ym) {
+// Folded shut on the overview so the purchase form stays near the top.
+function incomeCard(s, ym, open) {
   return `
-    <section class="card">
-      <h2>Money in</h2>
+    <details class="card fold" ${open ? 'open' : ''}>
+      <summary><h2>Money in</h2><span class="amt">${money(s.incomeTotal)}</span></summary>
       ${s.income.length ? `<ul class="list">${s.income.map((x) => `
         <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : '<p class="empty">No income logged this month.</p>'}
       ${viewOnly() ? '' : `
@@ -231,7 +232,7 @@ function incomeCard(s, ym) {
         <button type="submit" class="primary small">Add</button>
       </form>
       <p class="hint">Enter savings, such as a Roth contribution, as a negative amount.</p>`}
-    </section>`;
+    </details>`;
 }
 
 // ---------- screens ----------
@@ -240,7 +241,6 @@ function renderHome() {
   return `
     <header class="top"><h1>Overview</h1></header>
     ${hero(s)}
-    ${incomeCard(s, thisMonth())}
     ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : `
     <form class="card" data-form="add">
       <h2>Add a purchase</h2>
@@ -248,6 +248,7 @@ function renderHome() {
       ${cardAndContent('add')}
       <button type="submit" class="primary">Add purchase</button>
     </form>`}
+    ${incomeCard(s, thisMonth(), false)}
     <section class="card">
       <h2>Recent purchases</h2>
       ${s.purchases.length ? `<ul class="list">${s.purchases.slice(0, 8).map(purchaseRow).join('')}</ul>` : '<p class="empty">No purchases this month.</p>'}
@@ -399,7 +400,7 @@ function renderMonth() {
       }).join('')}</ul>` : '<p class="empty">No spending yet.</p>'}
       <p class="sub cards">${CARDS.map((c) => `${c} ${money(s.byCard[c] || 0)}`).join(' · ')}</p>
     </section>
-    ${incomeCard(s, ym)}
+    ${incomeCard(s, ym, true)}
     <section class="card">
       <h2>Purchases</h2>
       ${Object.keys(byDay).length ? Object.entries(byDay).map(([day, ps]) => `<h3>${dayLabel(day)}</h3><ul class="list">${ps.map(purchaseRow).join('')}</ul>`).join('') : '<p class="empty">No purchases.</p>'}
