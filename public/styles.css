@@ -218,14 +218,11 @@ select { font: inherit; font-size: 15px; padding: 8px 8px; border: 1px solid #cf
 .cfg-row { display: grid; grid-template-columns: 1fr auto auto 28px; gap: 8px; align-items: center; margin-bottom: 8px; }
 .cfg-row.cfg-card { grid-template-columns: 1fr 28px; }
 .cfg-row input[name] { padding: 8px 10px; }
-.cfg-biz { display: flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
-.cfg-biz input { width: 16px; height: 16px; accent-color: var(--accent); }
 .add-row { width: auto; margin-bottom: 8px; padding: 6px 12px; font-size: 14px; }
 .taxes { margin: -6px 0 14px; }
 @media (max-width: 480px) {
   .cfg-row:not(.cfg-card) { grid-template-columns: 1fr 28px; }
   .cfg-row:not(.cfg-card) select { grid-column: 1; grid-row: 2; }
-  .cfg-row:not(.cfg-card) .cfg-biz { grid-column: 1; grid-row: 3; }
   .cfg-row:not(.cfg-card) { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 }
 .hero .label small { color: var(--muted); font-size: 12px; }

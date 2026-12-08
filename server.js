@@ -187,7 +187,7 @@ app.put('/api/admin/config', (req, res) => {
     categories: cats.map(({ name }, i) => {
       const rule = RULES[b.categories[i].rule];
       if (!rule) throw new Bad(`Pick a tax rule for ${name}`);
-      return { id: name, ...rule, ...(b.categories[i].content ? { content: true } : {}) };
+      return { id: name, ...rule };
     }),
     cards: cards.map((c) => c.name),
     taxRates: { nyc: rate(b.taxRates?.nyc, 'NYC'), tx: rate(b.taxRates?.tx, 'Texas') },
@@ -402,7 +402,8 @@ async function buildWorkbook(year, purchases, income) {
     const r = cat.rowCount + 1;
     cat.addRow([
       name,
-      (category(name)?.content ?? ps.some((p) => p.content)) ? 'Content' : 'Personal',
+      // Business is marked per purchase, so a category can hold both kinds.
+      ps.every((p) => p.content) ? 'Content' : ps.some((p) => p.content) ? 'Mixed' : 'Personal',
       ...MONTHS.map((_, i) => d(ps.filter((p) => p.date.slice(5, 7) === String(i + 1).padStart(2, '0')).reduce((a, p) => a + total(p), 0))),
       { formula: `SUM(C${r}:N${r})`, result: d(ps.reduce((a, p) => a + total(p), 0)) },
     ]);

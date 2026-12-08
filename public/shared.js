@@ -1,14 +1,13 @@
 // Shared by the browser and the server, so tax math is identical on both sides.
 
-// content: business expense (deductible, split out for the CPA).
 // noTax: the amount you type is already what you pay (pump prices, subscriptions, commissions).
 // Starting categories; after the first run the admin edits them in Settings.
 export const CATEGORY_SETS = {
   // Her own categories, used on the live app.
   personal: [
-    { id: 'Editors', content: true, noTax: true },
-    { id: 'Vtuber model', content: true, noTax: true },
-    { id: 'Art', content: true, noTax: true },
+    { id: 'Editors', noTax: true },
+    { id: 'Vtuber model', noTax: true },
+    { id: 'Art', noTax: true },
     { id: 'Books' },
     { id: 'Eating out' },
     { id: 'Groceries', groceries: true },
@@ -30,7 +29,7 @@ export const CATEGORY_SETS = {
     { id: 'Health' },
     { id: 'Entertainment' },
     { id: 'Subscriptions', noTax: true },
-    { id: 'Business', content: true },
+    { id: 'Business' },
     { id: 'Other' },
   ],
 };

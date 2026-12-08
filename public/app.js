@@ -412,7 +412,6 @@ const categoryRow = (c = { id: '' }) => `
   <div class="cfg-row" data-cat data-from="${esc(c.id)}">
     <input name="catName" value="${esc(c.id)}" placeholder="Category name" maxlength="40" aria-label="Category name" />
     <select name="catRule" aria-label="Sales tax rule">${Object.entries(RULE_LABELS).map(([v, l]) => `<option value="${v}" ${taxRule(c) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label class="cfg-biz"><input type="checkbox" name="catBiz" ${c.content ? 'checked' : ''} /> Business</label>
     <button type="button" class="x" data-remove-row aria-label="Remove category">×</button>
   </div>`;
 const cardRow = (name = '') => `
@@ -559,7 +558,6 @@ app.addEventListener('click', async (e) => {
       b.setAttribute('aria-checked', b === chip);
     }
     const form = chip.closest('form');
-    if (group.dataset.name === 'category' && form.content) form.content.checked = !!category(chip.dataset.value)?.content;
     if (form.dataset.form === 'add' || form.dataset.form === 'check') updateTaxLine(form);
     return;
   }
@@ -670,7 +668,7 @@ app.addEventListener('submit', async (e) => {
         body: {
           categories: [...form.querySelectorAll('[data-cat]')].map((r) => ({
             name: r.querySelector('[name=catName]').value, rule: r.querySelector('[name=catRule]').value,
-            content: r.querySelector('[name=catBiz]').checked, from: from(r),
+            from: from(r),
           })),
           cards: [...form.querySelectorAll('[data-card]')].map((r) => ({ name: r.querySelector('[name=cardName]').value, from: from(r) })),
           taxRates: { nyc: form.nyc.value, tx: form.tx.value },
