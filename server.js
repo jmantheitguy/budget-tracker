@@ -52,6 +52,10 @@ db.exec(`
 if (!db.prepare('PRAGMA table_info(budget_history)').all().some((c) => c.name === 'limits_json')) {
   db.exec('ALTER TABLE budget_history ADD COLUMN limits_json TEXT');
 }
+// skip_budget: still money out, but doesn't use up the budget or category limits.
+if (!db.prepare('PRAGMA table_info(purchases)').all().some((c) => c.name === 'skip_budget')) {
+  db.exec('ALTER TABLE purchases ADD COLUMN skip_budget INTEGER NOT NULL DEFAULT 0');
+}
 
 const getSettings = () => {
   const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
@@ -246,8 +250,9 @@ app.get('/api/history/:ym', (req, res) => {
   });
   const spent = db.prepare('SELECT COALESCE(SUM(price_cents + tax_cents), 0) AS total, COUNT(*) AS n FROM purchases WHERE substr(date, 1, 7) = ?');
   const income = db.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM income WHERE substr(date, 1, 7) = ?');
+  const budgetSpent = db.prepare('SELECT COALESCE(SUM(price_cents + tax_cents), 0) AS total FROM purchases WHERE substr(date, 1, 7) = ? AND NOT skip_budget');
   const byCategory = db.prepare(
-    'SELECT category, SUM(price_cents + tax_cents) AS total FROM purchases WHERE substr(date, 1, 7) = ? GROUP BY category ORDER BY total DESC'
+    'SELECT category, SUM(price_cents + tax_cents) AS total FROM purchases WHERE substr(date, 1, 7) = ? AND NOT skip_budget GROUP BY category ORDER BY total DESC'
   );
   res.json(
     months.map((m) => {
@@ -256,6 +261,7 @@ app.get('/api/history/:ym', (req, res) => {
       return {
         month: m,
         spentCents: s.total,
+        budgetSpentCents: budgetSpent.get(m).total,
         purchases: s.n,
         incomeCents: income.get(m).total,
         budgetCents,
@@ -279,11 +285,20 @@ app.post('/api/purchases', (req, res) => {
   const { taxCents } = computeTax(priceCents, cat, location, getConfig().taxRates);
   const row = db
     .prepare(
-      `INSERT INTO purchases (date, item, category, card, location, price_cents, tax_cents, content)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+      `INSERT INTO purchases (date, item, category, card, location, price_cents, tax_cents, content, skip_budget)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     )
-    .get(date(b.date), text(b.item, 'Item'), cat, oneOf(b.card, CARDS, 'card'), location, priceCents, taxCents, b.content ? 1 : 0);
+    .get(date(b.date), text(b.item, 'Item'), cat, oneOf(b.card, CARDS, 'card'), location, priceCents, taxCents, b.content ? 1 : 0, b.skipBudget ? 1 : 0);
   res.status(201).json(row);
+});
+
+// Flip whether a past purchase counts toward the budget.
+app.patch('/api/purchases/:id', (req, res) => {
+  const row = db
+    .prepare('UPDATE purchases SET skip_budget = ? WHERE id = ? RETURNING *')
+    .get(req.body?.skipBudget ? 1 : 0, Number(req.params.id));
+  if (!row) throw new Bad('Purchase not found');
+  res.json(row);
 });
 
 app.delete('/api/purchases/:id', (req, res) => {

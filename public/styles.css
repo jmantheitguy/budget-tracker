@@ -115,6 +115,8 @@ button, .button {
 .grow small { color: var(--muted); font-size: 13px; margin-top: 1px; }
 .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
 .amt small { color: var(--muted); font-weight: 400; }
+.amt.muted { color: var(--muted); font-weight: 400; text-decoration: none; }
+.grow .link { width: auto; padding: 2px 0 0; background: none; border: 0; color: var(--muted); font-size: 12px; font-weight: 400; text-decoration: underline; }
 .x { width: 28px; height: 28px; padding: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 18px; flex: none; }
 .x:hover { background: #f3f4f6; color: var(--red); }
 .empty, .hint { color: var(--muted); font-size: 13px; margin: 4px 0 0; }

@@ -69,19 +69,22 @@ function summary(ym) {
   const budget = state.months[ym]?.budgetCents ?? state.settings.monthlyBudgetCents;
   const isCurrent = ym === thisMonth();
   const daysLeft = isCurrent ? daysInMonth(ym) - new Date().getDate() + 1 : 0;
+  // Purchases marked skip_budget are still money out but don't use up the budget or limits.
+  const counted = purchases.filter((p) => !p.skip_budget);
+  const budgetSpent = sum(counted.map(total));
   const byCat = {};
   const byCard = {};
-  for (const p of purchases) {
-    byCat[p.category] = (byCat[p.category] || 0) + total(p);
-    byCard[p.card] = (byCard[p.card] || 0) + total(p);
-  }
+  for (const p of counted) byCat[p.category] = (byCat[p.category] || 0) + total(p);
+  for (const p of purchases) byCard[p.card] = (byCard[p.card] || 0) + total(p);
   const incomeTotal = sum(income.map((x) => x.amount_cents));
   return {
     purchases,
     income,
     spent,
+    budgetSpent,
+    skipped: spent - budgetSpent,
     budget,
-    left: budget - spent,
+    left: budget - budgetSpent,
     daysLeft,
     byCat,
     byCard,
@@ -133,6 +136,7 @@ function purchaseFields(kind) {
 const cardAndContent = (kind) => `
   <div class="field"><span>Card</span>${chips('card', CARDS.map((c) => ({ value: c, label: esc(c) })), CARDS.includes(state.prefs.card) ? state.prefs.card : CARDS[0])}</div>
   <label class="toggle"><input type="checkbox" name="content" /> <span>Content expense <small>(business, for the CPA)</small></span></label>
+  <label class="toggle"><input type="checkbox" name="skipBudget" /> <span>Don't count toward budget <small>(still money out)</small></span></label>
   ${kind === 'add' ? `<label class="field inline"><span>Date</span><input type="date" name="date" value="${today()}" max="${today()}" /></label>` : ''}`;
 
 function readPurchase(form) {
@@ -147,6 +151,7 @@ function readPurchase(form) {
     location,
     card: chipValue(form, 'card'),
     content: form.content?.checked,
+    skipBudget: form.skipBudget?.checked,
     date: form.date?.value || today(),
     tax,
     totalCents: tax ? priceCents + tax.taxCents : NaN,
@@ -189,13 +194,14 @@ async function savePurchase(form) {
 
 const purchaseRow = (p) => `
   <li class="row">
-    <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category)} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · Content' : ''}</small></span>
-    <span class="amt">${money(total(p))}</span>
+    <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category)} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · Content' : ''}${p.skip_budget ? ' · Not in budget' : ''}</small>
+      ${viewOnly() ? '' : `<button class="link" data-skip-budget="${p.id}">${p.skip_budget ? 'Count toward budget' : "Don't count toward budget"}</button>`}</span>
+    <span class="amt ${p.skip_budget ? 'muted' : ''}">${money(total(p))}</span>
     ${viewOnly() ? '' : `<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
   </li>`;
 
 function hero(s) {
-  const pct = s.budget > 0 ? Math.min(100, Math.max(0, (s.spent / s.budget) * 100)) : 100;
+  const pct = s.budget > 0 ? Math.min(100, Math.max(0, (s.budgetSpent / s.budget) * 100)) : 100;
   const perDay = s.daysLeft > 0 ? Math.max(0, Math.min(s.left, s.leftover)) / s.daysLeft : 0;
   return `
     <section class="card hero ${s.leftover < 0 ? 'over' : ''}">
@@ -207,7 +213,7 @@ function hero(s) {
         <div><small>Budget left</small><b class="${s.left < 0 ? 'neg' : ''}">${money(s.left)}</b></div>
       </div>
       <div class="bar"><i class="${s.left < 0 ? 'over' : ''}" style="width:${pct}%"></i></div>
-      <p class="sub">${money(s.spent)} of ${money(s.budget)} budget spent${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
+      <p class="sub">${money(s.budgetSpent)} of ${money(s.budget)} budget spent${s.skipped ? ` · ${money(s.skipped)} not counted` : ''}${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
     </section>`;
 }
 
@@ -342,14 +348,15 @@ function historyCard(viewing) {
       <h2>History <small>(last ${months.length} month${months.length === 1 ? '' : 's'})</small></h2>
       ${historyTakeaway(months)}
       <ul class="history">${months.map((m) => {
-        const left = m.budgetCents - m.spentCents;
+        const budgetSpent = m.budgetSpentCents ?? m.spentCents;
+        const left = m.budgetCents - budgetSpent;
         const net = m.incomeCents - m.spentCents;
-        const pct = m.budgetCents > 0 ? Math.min(100, (m.spentCents / m.budgetCents) * 100) : 100;
+        const pct = m.budgetCents > 0 ? Math.min(100, (budgetSpent / m.budgetCents) * 100) : 100;
         const name = new Date(+m.month.slice(0, 4), +m.month.slice(5, 7) - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
         return `
         <li><button class="hrow ${m.month === viewing ? 'on' : ''}" data-goto-month="${m.month}">
           <span class="hname">${esc(name)}</span>
-          <span class="hmid"><span class="hamts">In ${dollars(m.incomeCents)} · Out ${dollars(m.spentCents)} <small>of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
+          <span class="hmid"><span class="hamts">In ${dollars(m.incomeCents)} · Out ${dollars(m.spentCents)} <small>${budgetSpent !== m.spentCents ? `(${dollars(budgetSpent)} in budget) ` : ''}of ${dollars(m.budgetCents)}</small></span><span class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${pct}%"></i></span></span>
           <span class="hleft ${net < 0 ? 'neg' : 'pos'}">${dollars(Math.abs(net))}<small>${net < 0 ? 'short' : 'left over'}</small></span>
           ${topCategories(m)}
         </button></li>`;
@@ -610,6 +617,17 @@ app.addEventListener('click', async (e) => {
         m.purchases = m.purchases.filter((p) => !(isP && p.id === id));
         m.income = m.income.filter((x) => !(!isP && x.id === id));
       }
+      render();
+    } catch (err) {
+      toast(err.message);
+    }
+  } else if (t.dataset.skipBudget) {
+    const id = +t.dataset.skipBudget;
+    const p = Object.values(state.months).flatMap((m) => m.purchases).find((x) => x.id === id);
+    try {
+      const row = await api(`/purchases/${id}`, { method: 'PATCH', body: { skipBudget: !p?.skip_budget } });
+      for (const m of Object.values(state.months)) m.purchases = m.purchases.map((x) => (x.id === id ? row : x));
+      toast(row.skip_budget ? 'Not counted toward budget' : 'Counted toward budget');
       render();
     } catch (err) {
       toast(err.message);
