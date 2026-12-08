@@ -1,10 +1,9 @@
 // Shared by the browser and the server, so tax math is identical on both sides.
 
-export const CARDS = ['Chase', 'Discover', 'Debit'];
-
 // content: business expense (deductible, split out for the CPA).
 // noTax: the amount you type is already what you pay (pump prices, subscriptions, commissions).
-const CATEGORY_SETS = {
+// Starting categories; after the first run the admin edits them in Settings.
+export const CATEGORY_SETS = {
   // Her own categories, used on the live app.
   personal: [
     { id: 'Editors', content: true, noTax: true },
@@ -18,7 +17,6 @@ const CATEGORY_SETS = {
     { id: 'Clothes', clothing: true },
     { id: 'Gas/transport', noTax: true },
     { id: 'Monthly subscriptions', noTax: true },
-    { id: 'Other' },
   ],
   // Everyday categories for demos.
   generic: [
@@ -37,11 +35,19 @@ const CATEGORY_SETS = {
   ],
 };
 
-// Picked once at startup: from CATEGORY_SET on the server, from /config.json in the browser.
+export const DEFAULT_CARDS = ['Chase', 'Discover', 'Debit'];
+export const DEFAULT_TAX_RATES = { nyc: 8.875, tx: 8.25 };
+
+// The admin-editable config: categories, cards, and tax rates. Loaded from the server on both sides.
 export let CATEGORIES = CATEGORY_SETS.personal;
-export const useCategories = (name) => {
-  CATEGORIES = CATEGORY_SETS[name] ?? CATEGORY_SETS.personal;
+export let CARDS = DEFAULT_CARDS;
+export const applyConfig = (config) => {
+  CATEGORIES = config.categories;
+  CARDS = config.cards;
 };
+
+// A category's sales tax rule, as the admin editor shows it.
+export const taxRule = (c) => (c.noTax ? 'none' : c.groceries ? 'groceries' : c.clothing ? 'clothing' : 'taxed');
 
 export const LOCATIONS = [
   { id: 'tx', label: 'Texas' },
@@ -51,7 +57,6 @@ export const LOCATIONS = [
 
 export const DEFAULT_SETTINGS = {
   monthlyBudgetCents: 300000,
-  taxRates: { nyc: 8.875, tx: 8.25 },
   categoryLimitsCents: {},
 };
 

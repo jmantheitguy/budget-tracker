@@ -1,4 +1,4 @@
-import { CARDS, CATEGORIES, LOCATIONS, category, computeTax, money, toCents, useCategories } from './shared.js';
+import { CARDS, CATEGORIES, LOCATIONS, applyConfig, category, computeTax, money, taxRule, toCents } from './shared.js';
 
 const app = document.getElementById('app');
 const tabs = document.getElementById('tabs');
@@ -127,7 +127,7 @@ function purchaseFields(kind) {
 }
 
 const cardAndContent = (kind) => `
-  <div class="field"><span>Card</span>${chips('card', CARDS.map((c) => ({ value: c, label: c })), state.prefs.card)}</div>
+  <div class="field"><span>Card</span>${chips('card', CARDS.map((c) => ({ value: c, label: esc(c) })), CARDS.includes(state.prefs.card) ? state.prefs.card : CARDS[0])}</div>
   <label class="toggle"><input type="checkbox" name="content" /> <span>Content expense <small>(business, for the CPA)</small></span></label>
   ${kind === 'add' ? `<label class="field inline"><span>Date</span><input type="date" name="date" value="${today()}" max="${today()}" /></label>` : ''}`;
 
@@ -135,7 +135,7 @@ function readPurchase(form) {
   const priceCents = toCents(form.price.value);
   const categoryId = chipValue(form, 'category');
   const location = chipValue(form, 'location');
-  const tax = categoryId && priceCents > 0 ? computeTax(priceCents, categoryId, location, state.settings.taxRates) : null;
+  const tax = categoryId && priceCents > 0 ? computeTax(priceCents, categoryId, location, state.config.taxRates) : null;
   return {
     item: form.item.value.trim(),
     priceCents,
@@ -382,6 +382,42 @@ function renderMonth() {
     </section>`;
 }
 
+const RULE_LABELS = { taxed: 'Taxed', none: 'No sales tax', groceries: 'Grocery (tax-free)', clothing: 'Clothing (NYC under $110 tax-free)' };
+const categoryRow = (c = { id: '' }) => `
+  <div class="cfg-row" data-cat data-from="${esc(c.id)}">
+    <input name="catName" value="${esc(c.id)}" placeholder="Category name" maxlength="40" aria-label="Category name" />
+    <select name="catRule" aria-label="Sales tax rule">${Object.entries(RULE_LABELS).map(([v, l]) => `<option value="${v}" ${taxRule(c) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <label class="cfg-biz"><input type="checkbox" name="catBiz" ${c.content ? 'checked' : ''} /> Business</label>
+    <button type="button" class="x" data-remove-row aria-label="Remove category">×</button>
+  </div>`;
+const cardRow = (name = '') => `
+  <div class="cfg-row cfg-card" data-card data-from="${esc(name)}">
+    <input name="cardName" value="${esc(name)}" placeholder="Card name" maxlength="40" aria-label="Card name" />
+    <button type="button" class="x" data-remove-row aria-label="Remove card">×</button>
+  </div>`;
+
+// Admin only: categories, cards, and tax rates. Her purchases stay read-only.
+function configEditor() {
+  const cfg = state.config;
+  return `
+    <form class="card" data-form="config">
+      <h2>Categories, cards, and sales tax</h2>
+      <p class="hint">Renaming a category or card also renames it on past purchases. Removing one keeps past purchases as they are.</p>
+      <h3>Categories</h3>
+      <div data-cat-list>${cfg.categories.map((c) => categoryRow(c)).join('')}</div>
+      <button type="button" class="ghost add-row" data-add-cat>Add category</button>
+      <h3>Cards</h3>
+      <div data-card-list>${cfg.cards.map((c) => cardRow(c)).join('')}</div>
+      <button type="button" class="ghost add-row" data-add-card>Add card</button>
+      <h3>Sales tax</h3>
+      <div class="two">
+        <label class="field"><span>NYC %</span><input name="nyc" inputmode="decimal" value="${cfg.taxRates.nyc}" /></label>
+        <label class="field"><span>Texas %</span><input name="tx" inputmode="decimal" value="${cfg.taxRates.tx}" /></label>
+      </div>
+      <button type="submit" class="primary">Save</button>
+    </form>`;
+}
+
 function renderSettings() {
   const st = state.settings;
   const year = new Date().getFullYear();
@@ -392,11 +428,10 @@ ${viewOnly() ? `
       <h2>Budget <small>(view only)</small></h2>
       <dl class="readonly">
         <dt>Monthly budget</dt><dd>${money(st.monthlyBudgetCents)}</dd>
-        <dt>NYC tax</dt><dd>${st.taxRates.nyc}%</dd>
-        <dt>Texas tax</dt><dd>${st.taxRates.tx}%</dd>
         ${CATEGORIES.filter((c) => st.categoryLimitsCents[c.id]).map((c) => `<dt>${esc(c.id)} limit</dt><dd>${money(st.categoryLimitsCents[c.id])}</dd>`).join('')}
       </dl>
     </section>
+    ${configEditor()}
     <section class="card">
       <h2>People</h2>
       <ul class="list" data-people><li class="hint">Loading…</li></ul>
@@ -409,10 +444,7 @@ ${viewOnly() ? `
     </section>` : `
     <form class="card" data-form="settings">
       <label class="field"><span>Monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
-      <div class="two">
-        <label class="field"><span>NYC tax %</span><input name="nyc" inputmode="decimal" value="${st.taxRates.nyc}" /></label>
-        <label class="field"><span>Texas tax %</span><input name="tx" inputmode="decimal" value="${st.taxRates.tx}" /></label>
-      </div>
+      <p class="hint taxes">Sales tax: NYC ${state.config.taxRates.nyc}% · Texas ${state.config.taxRates.tx}%</p>
       <h2>Category limits <small>(optional, per month)</small></h2>
       <div class="limits">${CATEGORIES.map((c) => `
         <label><span>${esc(c.id)}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
@@ -442,18 +474,14 @@ ${viewOnly() ? `
 
 function renderLogin(error = '') {
   tabs.hidden = true;
-  const signup = state.showSignup;
   app.innerHTML = `
     <section class="card login">
-      <h1>${signup ? 'Create the admin account' : 'Sign in'}</h1>
-      <form data-form="${signup ? 'signup' : 'signin'}">
-        ${signup ? '<p class="hint">This first account is the admin. It can add people and view the budget, but not edit it.</p>' : ''}
+      <h1>Sign in</h1>
+      <form data-form="signin">
         <label class="field"><span>Username</span><input name="username" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" minlength="3" maxlength="30" required /></label>
-        <label class="field"><span>Password${signup ? ' <small>(10+ characters)</small>' : ''}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? 10 : 1}" required /></label>
-        ${signup ? '<label class="field"><span>Setup code</span><input name="setupCode" type="password" autocomplete="off" autocapitalize="off" required /></label>' : ''}
-        <button type="submit" class="primary">${signup ? 'Create account' : 'Sign in'}</button>
+        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit" class="primary">Sign in</button>
       </form>
-      ${state.signupOpen ? `<button class="ghost link" data-show-signup="${signup ? '0' : '1'}">${signup ? 'Back to sign in' : 'First time? Create the admin account'}</button>` : ''}
       ${error ? `<p class="error">${esc(error)}</p>` : ''}
     </section>`;
 }
@@ -512,10 +540,7 @@ app.addEventListener('click', async (e) => {
   }
   const t = e.target.closest('button, a');
   if (!t) return;
-  if (t.dataset.showSignup) {
-    state.showSignup = t.dataset.showSignup === '1';
-    renderLogin();
-  } else if (t.dataset.resetUser) {
+  if (t.dataset.resetUser) {
     const pw = prompt(`New password for ${t.dataset.name} (10+ characters). This also signs them out everywhere.`);
     if (!pw) return;
     try {
@@ -540,6 +565,14 @@ app.addEventListener('click', async (e) => {
     } catch (err) {
       toast(err.message);
     }
+  } else if (t.dataset.addCat !== undefined) {
+    app.querySelector('[data-cat-list]').insertAdjacentHTML('beforeend', categoryRow());
+    app.querySelector('[data-cat-list] .cfg-row:last-child input').focus();
+  } else if (t.dataset.addCard !== undefined) {
+    app.querySelector('[data-card-list]').insertAdjacentHTML('beforeend', cardRow());
+    app.querySelector('[data-card-list] .cfg-row:last-child input').focus();
+  } else if (t.dataset.removeRow !== undefined) {
+    t.closest('.cfg-row').remove();
   } else if (t.dataset.signOutOthers !== undefined) {
     await api('/auth/revoke-other-sessions', { method: 'POST', body: {} });
     toast('Other devices signed out');
@@ -569,7 +602,6 @@ app.addEventListener('click', async (e) => {
     render();
   } else if (t.dataset.logout !== undefined) {
     await api('/auth/sign-out', { method: 'POST', body: {} });
-    state.signupOpen = false;
     renderLogin();
   }
 });
@@ -585,26 +617,35 @@ app.addEventListener('submit', async (e) => {
   const kind = form.dataset.form;
   if (kind === 'add' || kind === 'check') return savePurchase(form);
   try {
-    if (kind === 'signin' || kind === 'signup') {
+    if (kind === 'signin') {
       const username = form.username.value.trim().toLowerCase();
       try {
-        if (kind === 'signup') {
-          await api('/auth/sign-up/email', {
-            method: 'POST',
-            headers: { 'x-setup-code': form.setupCode.value.trim() },
-            // Better Auth needs an email; she never sees or uses this one.
-            body: { username, name: username, email: `${username}@users.my-money.invalid`, password: form.password.value },
-          });
-        } else {
-          await api('/auth/sign-in/username', { method: 'POST', body: { username, password: form.password.value } });
-        }
+        await api('/auth/sign-in/username', { method: 'POST', body: { username, password: form.password.value } });
       } catch (err) {
         return renderLogin(err.message);
       }
-      state.showSignup = false;
       state.tab = 'home';
       state.months = {};
       await start();
+    } else if (kind === 'config') {
+      const from = (row) => row.dataset.from || null;
+      const config = await api('/admin/config', {
+        method: 'PUT',
+        body: {
+          categories: [...form.querySelectorAll('[data-cat]')].map((r) => ({
+            name: r.querySelector('[name=catName]').value, rule: r.querySelector('[name=catRule]').value,
+            content: r.querySelector('[name=catBiz]').checked, from: from(r),
+          })),
+          cards: [...form.querySelectorAll('[data-card]')].map((r) => ({ name: r.querySelector('[name=cardName]').value, from: from(r) })),
+          taxRates: { nyc: form.nyc.value, tx: form.tx.value },
+        },
+      });
+      setConfig(config);
+      // Renames change past purchases and limits, so reload what's on screen.
+      state.months = {};
+      [state.settings] = await Promise.all([api('/settings'), loadMonth(thisMonth())]);
+      toast('Saved');
+      render();
     } else if (kind === 'create-user') {
       const name = form.newUsername.value.trim().toLowerCase();
       await api('/auth/admin/create-user', {
@@ -637,7 +678,7 @@ app.addEventListener('submit', async (e) => {
       }
       state.settings = await api('/settings', {
         method: 'PUT',
-        body: { month: thisMonth(), monthlyBudgetCents: toCents(form.budget.value), taxRates: { nyc: +form.nyc.value, tx: +form.tx.value }, categoryLimitsCents },
+        body: { month: thisMonth(), monthlyBudgetCents: toCents(form.budget.value), categoryLimitsCents },
       });
       if (state.months[thisMonth()]) {
         state.months[thisMonth()].budgetCents = state.settings.monthlyBudgetCents;
@@ -651,22 +692,29 @@ app.addEventListener('submit', async (e) => {
   }
 });
 
+function setConfig(config) {
+  state.config = config;
+  applyConfig(config);
+}
+
 async function start() {
-  useCategories((await fetch('/config.json').then((r) => r.json())).categorySet);
   const session = await api('/auth/get-session');
-  if (!session) {
-    state.signupOpen = (await api('/signup-open')).open;
-    return renderLogin();
-  }
+  if (!session) return renderLogin();
   state.user = session.user;
-  [state.settings] = await Promise.all([api('/settings'), loadMonth(thisMonth())]);
+  let config;
+  [state.settings, config] = await Promise.all([api('/settings'), api('/config'), loadMonth(thisMonth())]);
+  setConfig(config);
   render();
 }
 
 // Coming back to the app on a new day or month should show fresh numbers.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.settings && !app.querySelector('form :focus')) {
-    loadMonth(thisMonth()).then(() => state.tab !== 'check' && render(), () => {});
+    // Also picks up category or card changes the admin made since.
+    Promise.all([api('/config'), loadMonth(thisMonth())]).then(([config]) => {
+      setConfig(config);
+      if (state.tab !== 'check' && state.tab !== 'settings') render();
+    }, () => {});
   }
 });
 

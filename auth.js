@@ -1,7 +1,5 @@
 // Username + password sign-in with Better Auth. Sessions and rate limits live in the app's SQLite database.
-// The first account is the admin and needs SETUP_CODE to create. After that, public sign-up is closed and
-// only the admin can add accounts. The admin can view the budget but not change it.
-import crypto from 'node:crypto';
+// Public sign-up is off: only the admin adds accounts, from Settings. The admin can view the budget but not change it.
 import { betterAuth } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
@@ -20,9 +18,8 @@ const roles = {
 };
 const BLOCKED_PATHS = ['/admin/impersonate-user', '/admin/set-role', '/admin/update-user'];
 
-const sha256 = (s) => crypto.createHash('sha256').update(String(s ?? '')).digest();
 
-export async function mountAuth(app, db, { setupCode, origin, secret }) {
+export async function mountAuth(app, db, { origin, secret }) {
   const userCount = () => {
     try {
       return db.prepare('SELECT COUNT(*) AS n FROM user').get().n;
@@ -53,7 +50,6 @@ export async function mountAuth(app, db, { setupCode, origin, secret }) {
       max: 100,
       customRules: {
         '/sign-in/username': { window: 15 * 60, max: 5 },
-        '/sign-up/email': { window: 60 * 60, max: 5 },
       },
     },
     advanced: {
@@ -64,11 +60,7 @@ export async function mountAuth(app, db, { setupCode, origin, secret }) {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (BLOCKED_PATHS.includes(ctx.path)) throw new APIError('FORBIDDEN', { message: 'Not allowed' });
-        if (ctx.path !== '/sign-up/email') return;
-        if (userCount() > 0) throw new APIError('FORBIDDEN', { message: 'Sign-up is closed. Ask your admin for an account.' });
-        if (!crypto.timingSafeEqual(sha256(ctx.headers?.get('x-setup-code')), sha256(setupCode))) {
-          throw new APIError('FORBIDDEN', { message: 'Wrong setup code' });
-        }
+        if (ctx.path === '/sign-up/email') throw new APIError('FORBIDDEN', { message: 'Sign-up is closed. Ask your admin for an account.' });
       }),
     },
   });
@@ -92,17 +84,15 @@ export async function mountAuth(app, db, { setupCode, origin, secret }) {
   // Better Auth parses its own request bodies, so it goes before express.json().
   app.all('/api/auth/{*any}', toNodeHandler(auth));
 
-  // Lets the sign-in screen offer "make the admin account" only before anyone has signed up.
-  app.get('/api/signup-open', (_req, res) => res.json({ open: userCount() === 0 }));
-
   // Everything else under /api needs a session.
   app.use('/api', async (req, res, next) => {
     try {
       const s = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
       if (!s) return res.status(401).json({ error: 'Signed out' });
       req.user = s.user;
-      // The admin can look at everything but change nothing.
-      if (s.user.role === 'admin' && req.method !== 'GET' && req.method !== 'HEAD') {
+      // The admin can look at her budget but not change it.
+      // The admin config (categories, cards, tax rates) is the one thing the admin may change.
+      if (s.user.role === 'admin' && req.method !== 'GET' && req.method !== 'HEAD' && req.path !== '/admin/config') {
         return res.status(403).json({ error: "view only: the admin account can't change the budget" });
       }
       next();

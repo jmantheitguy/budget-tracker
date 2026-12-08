@@ -3,18 +3,13 @@ import ExcelJS from 'exceljs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { CARDS, CATEGORIES, LOCATIONS, DEFAULT_SETTINGS, category, computeTax, useCategories } from './public/shared.js';
-
-useCategories(process.env.CATEGORY_SET);
+import {
+  CARDS, CATEGORIES, CATEGORY_SETS, DEFAULT_CARDS, DEFAULT_TAX_RATES, LOCATIONS, DEFAULT_SETTINGS, applyConfig, category, computeTax,
+} from './public/shared.js';
 import { mountAuth } from './auth.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || './data';
-const SETUP_CODE = process.env.SETUP_CODE;
-if (!SETUP_CODE || SETUP_CODE.length < 16) {
-  console.error('SETUP_CODE must be set to at least 16 characters');
-  process.exit(1);
-}
 // The app's public URL, such as https://money.up.railway.app. Writes from any other origin are refused.
 const ORIGIN = process.env.APP_ORIGIN?.replace(/\/$/, '');
 // Signs session cookies. Changing it signs everyone out.
@@ -60,8 +55,24 @@ if (!db.prepare('PRAGMA table_info(budget_history)').all().some((c) => c.name ==
 
 const getSettings = () => {
   const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
-  return { ...DEFAULT_SETTINGS, ...(row ? JSON.parse(row.json) : {}) };
+  const { taxRates, ...rest } = row ? JSON.parse(row.json) : {}; // tax rates moved to the admin config
+  return { ...DEFAULT_SETTINGS, ...rest };
 };
+
+// Categories, cards, and tax rates: the admin edits these, she uses them.
+// The first run seeds categories from CATEGORY_SET and tax rates from her old settings.
+db.exec('CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)');
+const getConfig = () => {
+  const row = db.prepare('SELECT json FROM config WHERE id = 1').get();
+  if (row) return JSON.parse(row.json);
+  const old = db.prepare('SELECT json FROM settings WHERE id = 1').get();
+  return {
+    categories: CATEGORY_SETS[process.env.CATEGORY_SET] ?? CATEGORY_SETS.personal,
+    cards: DEFAULT_CARDS,
+    taxRates: (old && JSON.parse(old.json).taxRates) || DEFAULT_TAX_RATES,
+  };
+};
+applyConfig(getConfig());
 
 // The budget and limits that applied in a month. Rows saved before limits were tracked fall back to today's limits.
 const settingsFor = (ym) => {
@@ -87,9 +98,8 @@ app.use((_req, res, next) => {
 });
 
 app.get('/healthz', (_req, res) => res.send('ok'));
-app.get('/config.json', (_req, res) => res.set('Cache-Control', 'no-cache').json({ categorySet: process.env.CATEGORY_SET || 'personal' }));
 
-await mountAuth(app, db, { setupCode: SETUP_CODE, origin: ORIGIN, secret: AUTH_SECRET });
+await mountAuth(app, db, { origin: ORIGIN, secret: AUTH_SECRET });
 app.use(express.json({ limit: '20kb' }));
 
 // --- validation ---
@@ -122,10 +132,6 @@ app.put('/api/settings', (req, res) => {
   const b = req.body || {};
   const settings = {
     monthlyBudgetCents: cents(b.monthlyBudgetCents, 'Monthly budget'),
-    taxRates: {
-      nyc: Math.min(25, Math.max(0, Number(b.taxRates?.nyc) || 0)),
-      tx: Math.min(25, Math.max(0, Number(b.taxRates?.tx) || 0)),
-    },
     categoryLimitsCents: Object.fromEntries(
       Object.entries(b.categoryLimitsCents || {})
         .filter(([k, v]) => category(k) && Number.isInteger(v) && v > 0)
@@ -145,6 +151,79 @@ app.put('/api/settings', (req, res) => {
   }
   db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(settings));
   res.json(settings);
+});
+
+app.get('/api/config', (_req, res) => res.json(getConfig()));
+
+// Admin only. Each category and card may carry \`from\`, its old name, so a rename carries over to existing
+// purchases and limits. Amounts, items, and dates are never touched.
+app.put('/api/admin/config', (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only the admin can change this' });
+  const b = req.body || {};
+  const RULES = { taxed: {}, none: { noTax: true }, groceries: { groceries: true }, clothing: { clothing: true } };
+  const names = (list, label, max) => {
+    if (!Array.isArray(list) || !list.length || list.length > max) throw new Bad(`Add between 1 and ${max} ${label}`);
+    const seen = new Set();
+    return list.map((x) => {
+      const name = String(x?.name ?? '').trim();
+      if (!name || name.length > 40) throw new Bad(`Each of the ${label} needs a name of up to 40 characters`);
+      if (seen.has(name.toLowerCase())) throw new Bad(`"${name}" is listed twice`);
+      seen.add(name.toLowerCase());
+      return { name, from: typeof x.from === 'string' ? x.from : null };
+    });
+  };
+  const cats = names(b.categories, 'categories', 40);
+  const cards = names(b.cards, 'cards', 10);
+  const rate = (v, label) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 25) throw new Bad(`${label} tax must be between 0 and 25%`);
+    return n;
+  };
+  const config = {
+    categories: cats.map(({ name }, i) => {
+      const rule = RULES[b.categories[i].rule];
+      if (!rule) throw new Bad(`Pick a tax rule for ${name}`);
+      return { id: name, ...rule, ...(b.categories[i].content ? { content: true } : {}) };
+    }),
+    cards: cards.map((c) => c.name),
+    taxRates: { nyc: rate(b.taxRates?.nyc, 'NYC'), tx: rate(b.taxRates?.tx, 'Texas') },
+  };
+
+  const before = getConfig();
+  const renames = (list, old) => new Map(list.filter((x) => x.from && x.from !== x.name && old.includes(x.from)).map((x) => [x.from, x.name]));
+  const catRenames = renames(cats, before.categories.map((c) => c.id));
+  const cardRenames = renames(cards, before.cards);
+  const remap = (obj) => Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [catRenames.get(k) ?? k, v]));
+  // One UPDATE per column so swapping two names (A→B, B→A) works.
+  const renameColumn = (column, map) => {
+    if (!map.size) return;
+    const pairs = [...map];
+    db.prepare(
+      `UPDATE purchases SET ${column} = CASE ${column} ${pairs.map(() => 'WHEN ? THEN ?').join(' ')} END WHERE ${column} IN (${pairs.map(() => '?').join(',')})`
+    ).run(...pairs.flat(), ...pairs.map(([from]) => from));
+  };
+
+  db.exec('BEGIN');
+  try {
+    renameColumn('category', catRenames);
+    renameColumn('card', cardRenames);
+    if (catRenames.size) {
+      const settings = getSettings();
+      db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(
+        JSON.stringify({ ...settings, categoryLimitsCents: remap(settings.categoryLimitsCents) })
+      );
+      for (const row of db.prepare('SELECT month, limits_json FROM budget_history WHERE limits_json IS NOT NULL').all()) {
+        db.prepare('UPDATE budget_history SET limits_json = ? WHERE month = ?').run(JSON.stringify(remap(JSON.parse(row.limits_json))), row.month);
+      }
+    }
+    db.prepare('INSERT INTO config (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(config));
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  applyConfig(config);
+  res.json(config);
 });
 
 app.get('/api/month/:ym', (req, res) => {
@@ -197,7 +276,7 @@ app.post('/api/purchases', (req, res) => {
   const cat = oneOf(b.category, CATEGORIES.map((c) => c.id), 'category');
   const location = oneOf(b.location, LOCATIONS.map((l) => l.id), 'tax location');
   const priceCents = cents(b.priceCents, 'Price');
-  const { taxCents } = computeTax(priceCents, cat, location, getSettings().taxRates);
+  const { taxCents } = computeTax(priceCents, cat, location, getConfig().taxRates);
   const row = db
     .prepare(
       `INSERT INTO purchases (date, item, category, card, location, price_cents, tax_cents, content)
@@ -300,13 +379,15 @@ async function buildWorkbook(year, purchases, income) {
   // Category x month
   const cat = wb.addWorksheet('By category');
   cat.columns = [{ header: 'Category', width: 22 }, { header: 'Type', width: 10 }, ...MONTHS.map((m) => ({ header: m, width: 11 })), { header: 'Year', width: 13 }];
-  for (const c of CATEGORIES) {
-    const ps = purchases.filter((p) => p.category === c.id);
+  // Today's categories first, then any old ones the year's purchases still use.
+  const catNames = [...new Set([...CATEGORIES.map((c) => c.id), ...purchases.map((p) => p.category)])];
+  for (const name of catNames) {
+    const ps = purchases.filter((p) => p.category === name);
     if (!ps.length) continue;
     const r = cat.rowCount + 1;
     cat.addRow([
-      c.id,
-      c.content ? 'Content' : 'Personal',
+      name,
+      (category(name)?.content ?? ps.some((p) => p.content)) ? 'Content' : 'Personal',
       ...MONTHS.map((_, i) => d(ps.filter((p) => p.date.slice(5, 7) === String(i + 1).padStart(2, '0')).reduce((a, p) => a + total(p), 0))),
       { formula: `SUM(C${r}:N${r})`, result: d(ps.reduce((a, p) => a + total(p), 0)) },
     ]);
