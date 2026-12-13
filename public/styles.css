@@ -238,3 +238,7 @@ select { font: inherit; font-size: 15px; padding: 8px 8px; border: 1px solid #cf
 .fold > summary::after { content: '›'; color: var(--muted); font-size: 20px; transform: rotate(90deg); transition: transform .15s; }
 .fold:not([open]) > summary::after { transform: none; }
 .fold[open] > summary { margin-bottom: 12px; }
+
+/* Audit log */
+.audit .detail { display: block; font-size: 13px; color: var(--ink); margin-top: 2px; overflow-wrap: anywhere; }
+.audit.warn b { color: var(--red); }

@@ -19,7 +19,28 @@ const roles = {
 const BLOCKED_PATHS = ['/admin/impersonate-user', '/admin/set-role', '/admin/update-user'];
 
 
-export async function mountAuth(app, db, { origin, secret }) {
+// Auth actions that go in the audit log.
+// "iPhone · Safari" from a user-agent string, for the audit log.
+const device = (ua = '') => {
+  const os = [['iPhone', 'iPhone'], ['iPad', 'iPad'], ['Android', 'Android'], ['Mac OS X', 'Mac'], ['Windows', 'Windows'], ['Linux', 'Linux']].find(([k]) => ua.includes(k))?.[1];
+  const browser = [['Edg', 'Edge'], ['FxiOS', 'Firefox'], ['Firefox', 'Firefox'], ['CriOS', 'Chrome'], ['Chrome', 'Chrome'], ['Safari', 'Safari']].find(([k]) => ua.includes(k))?.[1];
+  return [os, browser].filter(Boolean).join(' · ') || 'Unknown device';
+};
+const AUDITED = {
+  '/sign-in/username': 'Signed in',
+  '/change-password': 'Changed own password',
+  '/revoke-other-sessions': 'Signed out other devices',
+  '/admin/create-user': 'Added account',
+  '/admin/set-user-password': 'Reset password',
+  '/admin/revoke-user-sessions': 'Signed out account',
+  '/admin/remove-user': 'Removed account',
+  '/admin/ban-user': 'Banned account',
+  '/admin/unban-user': 'Unbanned account',
+};
+
+export async function mountAuth(app, db, { origin, secret, audit }) {
+  const usernameOf = (id) => (id ? db.prepare('SELECT username FROM user WHERE id = ?').get(String(id))?.username : undefined);
+  const targets = new Map(); // userId → username, looked up before a removal deletes the row
   const userCount = () => {
     try {
       return db.prepare('SELECT COUNT(*) AS n FROM user').get().n;
@@ -61,6 +82,21 @@ export async function mountAuth(app, db, { origin, secret }) {
       before: createAuthMiddleware(async (ctx) => {
         if (BLOCKED_PATHS.includes(ctx.path)) throw new APIError('FORBIDDEN', { message: 'Not allowed' });
         if (ctx.path === '/sign-up/email') throw new APIError('FORBIDDEN', { message: 'Sign-up is closed. Ask your admin for an account.' });
+        if (AUDITED[ctx.path] && ctx.body?.userId) targets.set(ctx.body.userId, usernameOf(ctx.body.userId));
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        const action = AUDITED[ctx.path];
+        if (!action) return;
+        const failed = ctx.context.returned instanceof APIError;
+        const actor = ctx.context.newSession?.user?.username ?? ctx.context.session?.user?.username ?? ctx.body?.username;
+        if (ctx.path === '/sign-in/username') {
+          audit(String(actor ?? '').slice(0, 40) || null, failed ? 'Failed sign-in' : action, device(ctx.request?.headers.get('user-agent') ?? ''));
+          return;
+        }
+        if (failed) return;
+        const target = ctx.body?.userId ? (targets.get(ctx.body.userId) ?? ctx.body.userId) : ctx.body?.username;
+        targets.delete(ctx.body?.userId);
+        audit(actor, action, target ?? '');
       }),
     },
   });

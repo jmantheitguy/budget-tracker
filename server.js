@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  CARDS, CATEGORIES, CATEGORY_SETS, DEFAULT_CARDS, DEFAULT_TAX_RATES, LOCATIONS, DEFAULT_SETTINGS, applyConfig, category, computeTax,
+  CARDS, CATEGORIES, CATEGORY_SETS, DEFAULT_CARDS, DEFAULT_TAX_RATES, LOCATIONS, DEFAULT_SETTINGS, applyConfig, category, computeTax, taxRule,
 } from './public/shared.js';
 import { mountAuth } from './auth.js';
 
@@ -57,6 +57,23 @@ if (!db.prepare('PRAGMA table_info(purchases)').all().some((c) => c.name === 'sk
   db.exec('ALTER TABLE purchases ADD COLUMN skip_budget INTEGER NOT NULL DEFAULT 0');
 }
 
+// Audit log: every change and sign-in, with who made it. Only the admin can read it, and nothing edits or deletes it.
+db.exec(`CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  username TEXT,
+  action TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT ''
+)`);
+const audit = (username, action, details = '') =>
+  db.prepare('INSERT INTO audit_log (username, action, details) VALUES (?, ?, ?)').run(username ?? null, action, details);
+const who = (req) => req.user.username ?? req.user.name;
+const usd = (c) => (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const describePurchase = (p) =>
+  [p.item, usd(p.price_cents + p.tax_cents), p.category, p.card, p.date, p.content ? 'Content' : '', p.skip_budget ? 'Not in budget' : '']
+    .filter(Boolean).join(' · ');
+const describeIncome = (x) => `${x.source} · ${usd(x.amount_cents)} · ${x.date}`;
+
 const getSettings = () => {
   const row = db.prepare('SELECT json FROM settings WHERE id = 1').get();
   const { taxRates, ...rest } = row ? JSON.parse(row.json) : {}; // tax rates moved to the admin config
@@ -103,7 +120,7 @@ app.use((_req, res, next) => {
 
 app.get('/healthz', (_req, res) => res.send('ok'));
 
-await mountAuth(app, db, { origin: ORIGIN, secret: AUTH_SECRET });
+await mountAuth(app, db, { origin: ORIGIN, secret: AUTH_SECRET, audit });
 app.use(express.json({ limit: '20kb' }));
 
 // --- validation ---
@@ -144,6 +161,12 @@ app.put('/api/settings', (req, res) => {
   // The client sends its own month, since the server runs on UTC and she doesn't.
   const fromMonth = MONTH.test(String(b.month)) ? b.month : new Date().toISOString().slice(0, 7);
   const before = getSettings();
+  const changes = [];
+  if (before.monthlyBudgetCents !== settings.monthlyBudgetCents) changes.push(`Budget ${usd(before.monthlyBudgetCents)} → ${usd(settings.monthlyBudgetCents)}`);
+  for (const k of new Set([...Object.keys(before.categoryLimitsCents), ...Object.keys(settings.categoryLimitsCents)])) {
+    const a = before.categoryLimitsCents[k], b2 = settings.categoryLimitsCents[k];
+    if (a !== b2) changes.push(`${k} limit ${a ? usd(a) : 'none'} → ${b2 ? usd(b2) : 'none'}`);
+  }
   const beforeLimits = JSON.stringify(before.categoryLimitsCents);
   const limits = JSON.stringify(settings.categoryLimitsCents);
   if (before.monthlyBudgetCents !== settings.monthlyBudgetCents || beforeLimits !== limits) {
@@ -154,6 +177,7 @@ app.put('/api/settings', (req, res) => {
     ).run(fromMonth, settings.monthlyBudgetCents, limits);
   }
   db.prepare('INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(settings));
+  if (changes.length) audit(who(req), 'Changed budget', `${changes.join('; ')} (from ${fromMonth})`);
   res.json(settings);
 });
 
@@ -227,6 +251,7 @@ app.put('/api/admin/config', (req, res) => {
     throw e;
   }
   applyConfig(config);
+  audit(who(req), 'Changed categories, cards, or tax', describeConfigChanges(before, config, catRenames, cardRenames) || 'No changes');
   res.json(config);
 });
 
@@ -289,6 +314,7 @@ app.post('/api/purchases', (req, res) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
     )
     .get(date(b.date), text(b.item, 'Item'), cat, oneOf(b.card, CARDS, 'card'), location, priceCents, taxCents, b.content ? 1 : 0, b.skipBudget ? 1 : 0);
+  audit(who(req), 'Added purchase', describePurchase(row));
   res.status(201).json(row);
 });
 
@@ -298,11 +324,13 @@ app.patch('/api/purchases/:id', (req, res) => {
     .prepare('UPDATE purchases SET skip_budget = ? WHERE id = ? RETURNING *')
     .get(req.body?.skipBudget ? 1 : 0, Number(req.params.id));
   if (!row) throw new Bad('Purchase not found');
+  audit(who(req), row.skip_budget ? 'Took purchase out of budget' : 'Put purchase back in budget', describePurchase(row));
   res.json(row);
 });
 
 app.delete('/api/purchases/:id', (req, res) => {
-  db.prepare('DELETE FROM purchases WHERE id = ?').run(Number(req.params.id));
+  const row = db.prepare('DELETE FROM purchases WHERE id = ? RETURNING *').get(Number(req.params.id));
+  if (row) audit(who(req), 'Deleted purchase', describePurchase(row));
   res.status(204).end();
 });
 
@@ -311,13 +339,46 @@ app.post('/api/income', (req, res) => {
   const row = db
     .prepare('INSERT INTO income (date, source, amount_cents) VALUES (?, ?, ?) RETURNING *')
     .get(date(b.date), text(b.source, 'Source'), cents(b.amountCents, 'Amount', { allowNegative: true }));
+  audit(who(req), 'Added income', describeIncome(row));
   res.status(201).json(row);
 });
 
 app.delete('/api/income/:id', (req, res) => {
-  db.prepare('DELETE FROM income WHERE id = ?').run(Number(req.params.id));
+  const row = db.prepare('DELETE FROM income WHERE id = ? RETURNING *').get(Number(req.params.id));
+  if (row) audit(who(req), 'Deleted income', describeIncome(row));
   res.status(204).end();
 });
+
+// Admin only: the audit log, newest first, 100 at a time. ?before=<id> pages back.
+app.get('/api/admin/audit', (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only the admin can see this' });
+  const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
+  res.json(db.prepare('SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT 100').all(before));
+});
+
+function describeConfigChanges(before, after, catRenames, cardRenames) {
+  const out = [];
+  const RULE = { taxed: 'taxed', none: 'no sales tax', groceries: 'grocery', clothing: 'clothing' };
+  const oldCats = new Map(before.categories.map((c) => [c.id, c]));
+  const renamedTo = new Map([...catRenames].map(([a, b]) => [b, a]));
+  for (const [a, b] of catRenames) out.push(`Renamed category ${a} → ${b}`);
+  for (const c of after.categories) {
+    const old = oldCats.get(renamedTo.get(c.id) ?? c.id);
+    if (!old) out.push(`Added category ${c.id} (${RULE[taxRule(c)]})`);
+    else if (taxRule(old) !== taxRule(c)) out.push(`${c.id} tax ${RULE[taxRule(old)]} → ${RULE[taxRule(c)]}`);
+  }
+  const kept = new Set(after.categories.map((c) => renamedTo.get(c.id) ?? c.id));
+  for (const c of before.categories) if (!kept.has(c.id)) out.push(`Removed category ${c.id}`);
+  const cardFrom = new Map([...cardRenames].map(([a, b]) => [b, a]));
+  for (const [a, b] of cardRenames) out.push(`Renamed card ${a} → ${b}`);
+  for (const c of after.cards) if (!before.cards.includes(cardFrom.get(c) ?? c)) out.push(`Added card ${c}`);
+  const keptCards = new Set(after.cards.map((c) => cardFrom.get(c) ?? c));
+  for (const c of before.cards) if (!keptCards.has(c)) out.push(`Removed card ${c}`);
+  for (const [k, label] of [['nyc', 'NYC'], ['tx', 'Texas']]) {
+    if (before.taxRates[k] !== after.taxRates[k]) out.push(`${label} tax ${before.taxRates[k]}% → ${after.taxRates[k]}%`);
+  }
+  return out.join('; ');
+}
 
 // --- year-end workbook for the CPA ---
 app.get('/api/export/:year.xlsx', async (req, res) => {

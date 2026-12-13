@@ -465,6 +465,11 @@ ${viewOnly() ? `
         <label class="field"><span>Temporary password <small>(10+ characters; they can change it)</small></span><input name="tempPassword" type="text" autocomplete="off" minlength="10" required /></label>
         <button type="submit" class="primary">Add account</button>
       </form>
+    </section>
+    <section class="card">
+      <h2>Activity <small>(every change and sign-in)</small></h2>
+      <ul class="list" data-audit><li class="hint">Loading…</li></ul>
+      <button class="ghost small" data-audit-more hidden>Show older</button>
     </section>` : `
     <form class="card" data-form="settings">
       <label class="field"><span>Monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
@@ -516,7 +521,10 @@ function render() {
   for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === state.tab);
   app.innerHTML = { home: renderHome, check: renderCheck, month: renderMonth, settings: renderSettings }[state.tab]();
   for (const f of app.querySelectorAll('[data-form=add],[data-form=check]')) updateTaxLine(f);
-  if (state.tab === 'settings' && viewOnly()) loadPeople();
+  if (state.tab === 'settings' && viewOnly()) {
+    loadPeople();
+    loadAudit();
+  }
 }
 
 async function loadPeople() {
@@ -534,6 +542,29 @@ async function loadPeople() {
           <button class="ghost small danger" data-remove-user="${esc(u.id)}" data-name="${esc(u.username)}">Remove</button>
         </span>`}
       </li>`).join('');
+  } catch (e) {
+    list.innerHTML = `<li class="hint">${esc(e.message)}</li>`;
+  }
+}
+
+// The admin's audit log. `before` pages back from the oldest entry shown.
+async function loadAudit(before) {
+  const list = app.querySelector('[data-audit]');
+  const more = app.querySelector('[data-audit-more]');
+  try {
+    const rows = await api('/admin/audit' + (before ? `?before=${before}` : ''));
+    const html = rows.map((r) => {
+      const t = new Date(r.at);
+      const when = t.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return `
+      <li class="row audit ${r.action === 'Failed sign-in' ? 'warn' : ''}">
+        <span class="grow"><b>${esc(r.action)}</b><small>${esc(r.username ?? 'unknown')} · ${esc(when)}</small>${r.details ? `<span class="detail">${esc(r.details)}</span>` : ''}</span>
+      </li>`;
+    }).join('');
+    if (before) list.insertAdjacentHTML('beforeend', html);
+    else list.innerHTML = html || '<li class="hint">Nothing yet.</li>';
+    more.hidden = rows.length < 100;
+    more.dataset.auditMore = rows.at(-1)?.id ?? '';
   } catch (e) {
     list.innerHTML = `<li class="hint">${esc(e.message)}</li>`;
   }
@@ -620,6 +651,8 @@ app.addEventListener('click', async (e) => {
     } catch (err) {
       toast(err.message);
     }
+  } else if (t.dataset.auditMore) {
+    loadAudit(t.dataset.auditMore);
   } else if (t.dataset.skipBudget) {
     const id = +t.dataset.skipBudget;
     const p = Object.values(state.months).flatMap((m) => m.purchases).find((x) => x.id === id);
