@@ -260,7 +260,7 @@ function renderHome() {
       <div class="tile t-out"><small>Total expenses</small><b>${money(s.spent)}</b></div>
       <div class="tile t-left ${s.leftover < 0 ? 'over' : ''}"><small>Leftover</small><b>${money(s.leftover)}</b></div>
     </section>
-    <p class="status ${s.leftover < 0 ? 'over' : ''}">${s.leftover >= 0 ? "You're in the green this month" : `Overspent by ${money(-s.leftover)} this month`}</p>
+    <p class="status ${s.leftover < 0 ? 'over' : ''}">${s.leftover >= 0 ? "yay you're in the green ✿" : `oops, overspent by ${money(-s.leftover)} this month, it's ok tho ♡`}</p>
     <div class="budgetline">
       <span>Budget: ${money(s.budgetSpent)} of ${money(s.budget)} used${s.skipped ? ` <small>(${money(s.skipped)} not counted)</small>` : ''}</span>
       <b class="${s.left < 0 ? 'neg' : ''}">${s.left >= 0 ? `${money(s.left)} left` : `${money(-s.left)} over`}</b>
@@ -280,7 +280,7 @@ function expenseSection(title, cls, rows, isContent) {
     <section class="sec ${cls}">
       <h2>${title}</h2>
       <ul class="srows">${rows.map(sheetPurchaseRow).join('') || '<li class="empty">Nothing yet</li>'}</ul>
-      <p class="stotal"><span>Total</span><b>${money(sum(rows.map(total)))}</b></p>
+      <p class="stotal"><span>Total ✿</span><b>${money(sum(rows.map(total)))}</b></p>
       ${viewOnly() ? '' : `
       <form class="quick" data-form="quick" data-content="${isContent ? 1 : 0}">
         <input name="item" placeholder="Item" maxlength="120" autocomplete="off" aria-label="Item" />
@@ -297,7 +297,7 @@ function incomeSection(s) {
     <section class="sec income">
       <h2>Income</h2>
       <ul class="srows">${s.income.map((x) => sheetRow(esc(x.source), dayLabel(x.date), x.amount_cents, `<button class="ghost small danger" data-del-income="${x.id}">Delete</button>`)).join('') || '<li class="empty">Nothing yet</li>'}</ul>
-      <p class="stotal"><span>Total</span><b>${money(s.incomeTotal)}</b></p>
+      <p class="stotal"><span>Total ✿</span><b>${money(s.incomeTotal)}</b></p>
       ${viewOnly() ? '' : `
       <form class="quick income-quick" data-form="income" data-month="${thisMonth()}">
         <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" aria-label="Source" />
