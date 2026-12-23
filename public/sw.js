@@ -1,6 +1,6 @@
 // Network-first for the app shell so deploys show up immediately; the cache is only a fallback
 // for a bad connection. Data (/api) always comes from the server.
-const CACHE = 'monthly-money-v11';
+const CACHE = 'monthly-money-v13';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -14,7 +14,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();

@@ -507,9 +507,8 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 app.use(
   express.static('public', {
-    setHeaders: (res, file) => {
-      if (/sw\.js$|index\.html$|\.webmanifest$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
-    },
+    // Every file is checked with the server on each load, so a phone never mixes a new page with an old script.
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
   })
 );
 

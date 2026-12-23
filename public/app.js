@@ -224,9 +224,9 @@ async function saveQuick(form) {
 const purchaseRow = (p) => `
   <li class="row">
     <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category)} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · Content' : ''}${p.skip_budget ? ' · Not in budget' : ''}</small>
-      ${viewOnly() ? '' : `<button class="link" data-skip-budget="${p.id}">${p.skip_budget ? 'Count toward budget' : "Don't count toward budget"}</button>`}</span>
+      ${`<button class="link" data-skip-budget="${p.id}">${p.skip_budget ? 'Count toward budget' : "Don't count toward budget"}</button>`}</span>
     <span class="amt ${p.skip_budget ? 'muted' : ''}">${money(total(p))}</span>
-    ${viewOnly() ? '' : `<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
+    ${`<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
   </li>`;
 
 // Money in for a month: each income source, plus a form to add one.
@@ -236,8 +236,8 @@ function incomeCard(s, ym, open) {
     <details class="card fold" ${open ? 'open' : ''}>
       <summary><h2>Money in</h2><span class="amt">${money(s.incomeTotal)}</span></summary>
       ${s.income.length ? `<ul class="list">${s.income.map((x) => `
-        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${viewOnly() ? '' : `<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : '<p class="empty">No income logged this month.</p>'}
-      ${viewOnly() ? '' : `
+        <li class="row"><span class="grow"><b>${esc(x.source)}</b><small>${dayLabel(x.date)}</small></span><span class="amt ${x.amount_cents < 0 ? 'neg' : ''}">${money(x.amount_cents)}</span>${`<button class="x" data-del-income="${x.id}" aria-label="Delete ${esc(x.source)}">×</button>`}</li>`).join('')}</ul>` : '<p class="empty">No income logged this month.</p>'}
+      ${`
       <form data-form="income" data-month="${ym}" class="income-form">
         <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" />
         <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" /></div>
@@ -266,7 +266,6 @@ function renderHome() {
       <b class="${s.left < 0 ? 'neg' : ''}">${s.left >= 0 ? `${money(s.left)} left` : `${money(-s.left)} over`}</b>
       <span class="bar"><i class="${s.left < 0 ? 'over' : ''}" style="width:${usedPct}%"></i></span>
     </div>
-    ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : ''}
     <div class="sheet">
       ${expenseSection('Personal expenses', 'personal', personal, false)}
       ${expenseSection('Content expenses', 'content', business, true)}
@@ -281,7 +280,7 @@ function expenseSection(title, cls, rows, isContent) {
       <h2>${title}</h2>
       <ul class="srows">${rows.map(sheetPurchaseRow).join('') || '<li class="empty">Nothing yet</li>'}</ul>
       <p class="stotal"><span>Total ✿</span><b>${money(sum(rows.map(total)))}</b></p>
-      ${viewOnly() ? '' : `
+      ${`
       <form class="quick" data-form="quick" data-content="${isContent ? 1 : 0}">
         <input name="item" placeholder="Item" maxlength="120" autocomplete="off" aria-label="Item" />
         <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Amount" /></div>
@@ -298,7 +297,7 @@ function incomeSection(s) {
       <h2>Income</h2>
       <ul class="srows">${s.income.map((x) => sheetRow(esc(x.source), dayLabel(x.date), x.amount_cents, `<button class="ghost small danger" data-del-income="${x.id}">Delete</button>`)).join('') || '<li class="empty">Nothing yet</li>'}</ul>
       <p class="stotal"><span>Total ✿</span><b>${money(s.incomeTotal)}</b></p>
-      ${viewOnly() ? '' : `
+      ${`
       <form class="quick income-quick" data-form="income" data-month="${thisMonth()}">
         <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" aria-label="Source" />
         <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Amount" /></div>
@@ -311,7 +310,7 @@ function incomeSection(s) {
 // A sheet row: name and amount. Tapping it shows the details and actions.
 const sheetRow = (name, detail, cents, actions, muted = false) => `
   <li><details class="srow"><summary><span class="sname">${name}</span><span class="samt ${muted ? 'muted' : ''} ${cents < 0 ? 'neg' : ''}">${money(cents)}</span></summary>
-    <div class="sdetail"><small>${detail}</small>${viewOnly() ? '' : `<span class="sactions">${actions}</span>`}</div></details></li>`;
+    <div class="sdetail"><small>${detail}</small>${`<span class="sactions">${actions}</span>`}</div></details></li>`;
 const sheetPurchaseRow = (p) => sheetRow(
   esc(p.item),
   `${esc(p.category)} · ${esc(p.card)} · ${dayLabel(p.date)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.skip_budget ? ' · not in budget' : ''}`,
@@ -512,14 +511,16 @@ function renderSettings() {
   const year = new Date().getFullYear();
   return `
     <header class="top"><h1>Settings</h1></header>
+    <form class="card" data-form="settings">
+      <label class="field"><span>Monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
+      <p class="hint taxes">Sales tax: NYC ${state.config.taxRates.nyc}% · Texas ${state.config.taxRates.tx}%</p>
+      <h2>Category limits <small>(optional, per month)</small></h2>
+      <div class="limits">${CATEGORIES.map((c) => `
+        <label><span>${esc(c.id)}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
+      </div>
+      <button type="submit" class="primary">Save settings</button>
+    </form>
 ${viewOnly() ? `
-    <section class="card">
-      <h2>Budget <small>(view only)</small></h2>
-      <dl class="readonly">
-        <dt>Monthly budget</dt><dd>${money(st.monthlyBudgetCents)}</dd>
-        ${CATEGORIES.filter((c) => st.categoryLimitsCents[c.id]).map((c) => `<dt>${esc(c.id)} limit</dt><dd>${money(st.categoryLimitsCents[c.id])}</dd>`).join('')}
-      </dl>
-    </section>
     ${configEditor()}
     <section class="card">
       <h2>People</h2>
@@ -535,16 +536,7 @@ ${viewOnly() ? `
       <h2>Activity <small>(every change and sign-in)</small></h2>
       <ul class="list" data-audit><li class="hint">Loading…</li></ul>
       <button class="ghost small" data-audit-more hidden>Show older</button>
-    </section>` : `
-    <form class="card" data-form="settings">
-      <label class="field"><span>Monthly budget</span><div class="money-input"><b>$</b><input name="budget" inputmode="decimal" value="${(st.monthlyBudgetCents / 100).toFixed(2)}" /></div></label>
-      <p class="hint taxes">Sales tax: NYC ${state.config.taxRates.nyc}% · Texas ${state.config.taxRates.tx}%</p>
-      <h2>Category limits <small>(optional, per month)</small></h2>
-      <div class="limits">${CATEGORIES.map((c) => `
-        <label><span>${esc(c.id)}</span><div class="money-input"><b>$</b><input name="limit:${esc(c.id)}" inputmode="decimal" placeholder="—" value="${st.categoryLimitsCents[c.id] ? (st.categoryLimitsCents[c.id] / 100).toFixed(2) : ''}" /></div></label>`).join('')}
-      </div>
-      <button type="submit" class="primary">Save settings</button>
-    </form>`}
+    </section>` : ''}
     <section class="card">
       <h2>Export for CPA</h2>
       <p class="hint">An Excel file with a monthly summary, spending by category, content (business) expenses, every purchase, and income.</p>
@@ -582,10 +574,16 @@ function renderLogin(error = '') {
 
 function render() {
   tabs.hidden = false;
-  tabs.querySelector('[data-tab=check]').hidden = viewOnly();
   for (const b of tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === state.tab);
   app.innerHTML = { home: renderHome, check: renderCheck, month: renderMonth, settings: renderSettings }[state.tab]();
   for (const f of app.querySelectorAll('[data-form=add],[data-form=check]')) updateTaxLine(f);
+  // The admin sees her screens exactly, with every control that would change her data turned off.
+  // The Check calculator still works; only its save button is off. The server refuses these writes too.
+  if (viewOnly()) {
+    for (const el of app.querySelectorAll(
+      '[data-form=quick] :is(input,select,button), [data-form=income] :is(input,button), [data-form=settings] :is(input,button), [data-form=check] button[type=submit], [data-skip-budget], [data-del-purchase], [data-del-income]'
+    )) el.disabled = true;
+  }
   if (state.tab === 'settings' && viewOnly()) {
     loadPeople();
     loadAudit();
