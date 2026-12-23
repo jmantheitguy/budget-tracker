@@ -192,6 +192,35 @@ async function savePurchase(form) {
   }
 }
 
+// The Overview's one-line add: she types what she paid, so no tax is added on top.
+async function saveQuick(form) {
+  const body = {
+    item: form.item.value.trim(),
+    priceCents: toCents(form.amount.value),
+    category: form.category.value,
+    card: form.card.value,
+    location: 'none',
+    content: form.dataset.content === '1',
+    date: today(),
+  };
+  if (!body.item) return toast('Enter an item.');
+  if (!(body.priceCents > 0)) return toast('Enter an amount.');
+  if (!body.category) return toast('Choose a category.');
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const row = await api('/purchases', { method: 'POST', body });
+    state.prefs.card = body.card;
+    savePrefs();
+    state.months[thisMonth()]?.purchases.unshift(row);
+    toast(`Saved ${money(total(row))}`);
+    render();
+  } catch (e) {
+    toast(e.message);
+    btn.disabled = false;
+  }
+}
+
 const purchaseRow = (p) => `
   <li class="row">
     <span class="grow"><b>${esc(p.item)}</b><small>${esc(p.category)} · ${esc(p.card)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.content ? ' · Content' : ''}${p.skip_budget ? ' · Not in budget' : ''}</small>
@@ -199,23 +228,6 @@ const purchaseRow = (p) => `
     <span class="amt ${p.skip_budget ? 'muted' : ''}">${money(total(p))}</span>
     ${viewOnly() ? '' : `<button class="x" data-del-purchase="${p.id}" aria-label="Delete ${esc(p.item)}">×</button>`}
   </li>`;
-
-function hero(s) {
-  const pct = s.budget > 0 ? Math.min(100, Math.max(0, (s.budgetSpent / s.budget) * 100)) : 100;
-  const perDay = s.daysLeft > 0 ? Math.max(0, Math.min(s.left, s.leftover)) / s.daysLeft : 0;
-  return `
-    <section class="card hero ${s.leftover < 0 ? 'over' : ''}">
-      <p class="label">Left over in ${esc(monthLabel(thisMonth()).split(' ')[0])} <small>(money in minus money out)</small></p>
-      <p class="big">${money(s.leftover)}</p>
-      <div class="inout">
-        <div><small>Money in</small><b class="pos">${money(s.incomeTotal)}</b></div>
-        <div><small>Money out</small><b>${money(s.spent)}</b></div>
-        <div><small>Budget left</small><b class="${s.left < 0 ? 'neg' : ''}">${money(s.left)}</b></div>
-      </div>
-      <div class="bar"><i class="${s.left < 0 ? 'over' : ''}" style="width:${pct}%"></i></div>
-      <p class="sub">${money(s.budgetSpent)} of ${money(s.budget)} budget spent${s.skipped ? ` · ${money(s.skipped)} not counted` : ''}${s.daysLeft ? ` · <b>${money(Math.floor(perDay))}/day</b> for ${s.daysLeft} day${s.daysLeft === 1 ? '' : 's'}` : ''}</p>
-    </section>`;
-}
 
 // Money in for a month: each income source, plus a form to add one.
 // Folded shut on the overview so the purchase form stays near the top.
@@ -238,22 +250,75 @@ function incomeCard(s, ym, open) {
 // ---------- screens ----------
 function renderHome() {
   const s = summary(thisMonth());
+  const personal = s.purchases.filter((p) => !p.content);
+  const business = s.purchases.filter((p) => p.content);
+  const usedPct = s.budget > 0 ? Math.min(100, Math.max(0, (s.budgetSpent / s.budget) * 100)) : 100;
   return `
-    <header class="top"><h1>Overview</h1></header>
-    ${hero(s)}
-    ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : `
-    <form class="card" data-form="add">
-      <h2>Add a purchase</h2>
-      ${purchaseFields('add')}
-      ${cardAndContent('add')}
-      <button type="submit" class="primary">Add purchase</button>
-    </form>`}
-    ${incomeCard(s, thisMonth(), false)}
-    <section class="card">
-      <h2>Recent purchases</h2>
-      ${s.purchases.length ? `<ul class="list">${s.purchases.slice(0, 8).map(purchaseRow).join('')}</ul>` : '<p class="empty">No purchases this month.</p>'}
+    <header class="top"><h1>${esc(monthLabel(thisMonth()))}</h1></header>
+    <section class="totals">
+      <div class="tile t-in"><small>Total income</small><b>${money(s.incomeTotal)}</b></div>
+      <div class="tile t-out"><small>Total expenses</small><b>${money(s.spent)}</b></div>
+      <div class="tile t-left ${s.leftover < 0 ? 'over' : ''}"><small>Leftover</small><b>${money(s.leftover)}</b></div>
+    </section>
+    <p class="status ${s.leftover < 0 ? 'over' : ''}">${s.leftover >= 0 ? "You're in the green this month" : `Overspent by ${money(-s.leftover)} this month`}</p>
+    <div class="budgetline">
+      <span>Budget: ${money(s.budgetSpent)} of ${money(s.budget)} used${s.skipped ? ` <small>(${money(s.skipped)} not counted)</small>` : ''}</span>
+      <b class="${s.left < 0 ? 'neg' : ''}">${s.left >= 0 ? `${money(s.left)} left` : `${money(-s.left)} over`}</b>
+      <span class="bar"><i class="${s.left < 0 ? 'over' : ''}" style="width:${usedPct}%"></i></span>
+    </div>
+    ${viewOnly() ? '<p class="banner">View only. You can see the budget but not change it.</p>' : ''}
+    <div class="sheet">
+      ${expenseSection('Personal expenses', 'personal', personal, false)}
+      ${expenseSection('Content expenses', 'content', business, true)}
+      ${incomeSection(s)}
+    </div>`;
+}
+
+// One column of her spreadsheet: item and amount, a total, and a one-line add row.
+function expenseSection(title, cls, rows, isContent) {
+  return `
+    <section class="sec ${cls}">
+      <h2>${title}</h2>
+      <ul class="srows">${rows.map(sheetPurchaseRow).join('') || '<li class="empty">Nothing yet</li>'}</ul>
+      <p class="stotal"><span>Total</span><b>${money(sum(rows.map(total)))}</b></p>
+      ${viewOnly() ? '' : `
+      <form class="quick" data-form="quick" data-content="${isContent ? 1 : 0}">
+        <input name="item" placeholder="Item" maxlength="120" autocomplete="off" aria-label="Item" />
+        <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Amount" /></div>
+        <select name="category" aria-label="Category"><option value="">Category</option>${CATEGORIES.map((c) => `<option>${esc(c.id)}</option>`).join('')}</select>
+        <select name="card" aria-label="Card">${CARDS.map((c) => `<option ${c === state.prefs.card ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        <button type="submit" class="primary">Add</button>
+      </form>`}
     </section>`;
 }
+
+function incomeSection(s) {
+  return `
+    <section class="sec income">
+      <h2>Income</h2>
+      <ul class="srows">${s.income.map((x) => sheetRow(esc(x.source), dayLabel(x.date), x.amount_cents, `<button class="ghost small danger" data-del-income="${x.id}">Delete</button>`)).join('') || '<li class="empty">Nothing yet</li>'}</ul>
+      <p class="stotal"><span>Total</span><b>${money(s.incomeTotal)}</b></p>
+      ${viewOnly() ? '' : `
+      <form class="quick income-quick" data-form="income" data-month="${thisMonth()}">
+        <input name="source" placeholder="Source, e.g. Twitch" maxlength="120" autocomplete="off" aria-label="Source" />
+        <div class="money-input"><b>$</b><input name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off" aria-label="Amount" /></div>
+        <button type="submit" class="primary">Add</button>
+      </form>
+      <p class="hint">Savings, like a Roth contribution, go in as a negative amount.</p>`}
+    </section>`;
+}
+
+// A sheet row: name and amount. Tapping it shows the details and actions.
+const sheetRow = (name, detail, cents, actions, muted = false) => `
+  <li><details class="srow"><summary><span class="sname">${name}</span><span class="samt ${muted ? 'muted' : ''} ${cents < 0 ? 'neg' : ''}">${money(cents)}</span></summary>
+    <div class="sdetail"><small>${detail}</small>${viewOnly() ? '' : `<span class="sactions">${actions}</span>`}</div></details></li>`;
+const sheetPurchaseRow = (p) => sheetRow(
+  esc(p.item),
+  `${esc(p.category)} · ${esc(p.card)} · ${dayLabel(p.date)}${p.tax_cents ? ` · incl. ${money(p.tax_cents)} tax` : ''}${p.skip_budget ? ' · not in budget' : ''}`,
+  total(p),
+  `<button class="ghost small" data-skip-budget="${p.id}">${p.skip_budget ? 'Count toward budget' : "Don't count toward budget"}</button><button class="ghost small danger" data-del-purchase="${p.id}">Delete</button>`,
+  !!p.skip_budget
+);
 
 function renderCheck() {
   return `
@@ -683,6 +748,7 @@ app.addEventListener('submit', async (e) => {
   const form = e.target;
   const kind = form.dataset.form;
   if (kind === 'add' || kind === 'check') return savePurchase(form);
+  if (kind === 'quick') return saveQuick(form);
   try {
     if (kind === 'signin') {
       const username = form.username.value.trim().toLowerCase();
